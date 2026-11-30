@@ -79,7 +79,7 @@ class RegistrationActivity : AppCompatActivity() {
         registerButton.isEnabled = false
         registerButton.text = "Создаём аккаунт…"
         registerExecutor.execute {
-            val result = runCatching { Accounts.register(name, email, password) }
+            val result = runCatching { Accounts.get(this).register(name, email, password) }
             runOnUiThread {
                 registerButton.isEnabled = true
                 registerButton.text = "Зарегистрироваться"

@@ -53,6 +53,7 @@ dependencies {
     implementation(libs.material)
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)
+    implementation(libs.okhttp)
     implementation(libs.coil)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)

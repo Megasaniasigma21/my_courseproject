@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     DB_PATH: Path = BASE_DIR / "data" / "cinema.db"
     DATABASE_URL: str = ""
     MEDIA_DIR: Path = BASE_DIR / "media"
+    AUTH_COOKIE_SECURE: bool = False  # Force Secure when HTTPS terminates at a proxy.
 
     # CORS: разрешаем обращение с фронтенда (включая локальные сервера и file://)
     CORS_ORIGINS: List[str] = [

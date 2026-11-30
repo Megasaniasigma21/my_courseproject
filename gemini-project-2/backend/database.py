@@ -66,6 +66,12 @@ def run_migrations() -> None:
     existing_tables = inspector.get_table_names()
 
     with engine.connect() as conn:
+        session_cols = {column["name"] for column in inspector.get_columns("auth_sessions")}
+        if "session_id" not in session_cols:
+            conn.execute(text("ALTER TABLE auth_sessions ADD COLUMN session_id VARCHAR(64)"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_auth_sessions_session_id ON auth_sessions (session_id)"))
+        conn.commit()
+
         # 3. Обновляем таблицу categories
         if "categories" in existing_tables:
             cat_cols = [col["name"] for col in inspector.get_columns("categories")]

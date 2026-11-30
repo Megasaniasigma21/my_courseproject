@@ -5,8 +5,6 @@ import com.google.gson.annotations.SerializedName
 import retrofit2.Call
 import retrofit2.Callback
 import retrofit2.Response
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.Query
 import retrofit2.http.Path
@@ -93,15 +91,13 @@ internal interface BochkinoApi {
 }
 
 internal object FilmRepository {
-    @Volatile private var configuredUrl: String? = null
-    @Volatile private var api: BochkinoApi? = null
     @Volatile var currentFilms: List<Film> = emptyList()
         private set
 
     fun localFilms(context: Context): List<Film> = currentFilms
 
     fun loadFilms(context: Context, section: CatalogueSection = CatalogueSection.FILMS, callback: (List<Film>, String?) -> Unit): Call<List<FilmDto>>? {
-        val service = service()
+        val service = Accounts.get(context).catalogueApi
         if (service == null) {
             callback(emptyList(), "Адрес сервера не настроен.")
             return null
@@ -125,7 +121,7 @@ internal object FilmRepository {
     }
 
     fun loadFilm(context: Context, id: Int, fallback: Film, callback: (Film) -> Unit): Call<FilmDto>? {
-        val service = service() ?: return null
+        val service = Accounts.get(context).catalogueApi ?: return null
         return service.getFilm(id).also { call ->
             call.enqueue(object : Callback<FilmDto> {
                 override fun onResponse(call: Call<FilmDto>, response: Response<FilmDto>) {
@@ -136,21 +132,4 @@ internal object FilmRepository {
         }
     }
 
-    private fun service(): BochkinoApi? {
-        val rawUrl = BuildConfig.BOCHKINO_API_BASE_URL.trim()
-        if (rawUrl.isBlank()) return null
-        val url = if (rawUrl.endsWith('/')) rawUrl else "$rawUrl/"
-        if (configuredUrl == url) return api
-        synchronized(this) {
-            if (configuredUrl != url) {
-                api = runCatching {
-                    Retrofit.Builder().baseUrl(url)
-                        .addConverterFactory(GsonConverterFactory.create())
-                        .build().create(BochkinoApi::class.java)
-                }.getOrNull()
-                configuredUrl = url
-            }
-        }
-        return api
-    }
 }

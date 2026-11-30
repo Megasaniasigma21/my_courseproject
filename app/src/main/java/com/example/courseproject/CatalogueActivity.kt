@@ -41,9 +41,8 @@ class CatalogueActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!SessionManager.isSignedIn(this)) {
-            startActivity(Intent(this, MainActivity::class.java))
-            finish()
+        val user = Accounts.get(this).user ?: run {
+            returnToSignIn()
             return
         }
         section = CatalogueSection.entries.firstOrNull { it.apiValue == savedInstanceState?.getString("section") }
@@ -53,13 +52,13 @@ class CatalogueActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(BochkinoColors.background)
         }
-        page.addView(buildHeader(), LinearLayout.LayoutParams(-1, dp(62)))
+        page.addView(buildHeader(user.name), LinearLayout.LayoutParams(-1, dp(62)))
         scroll = ScrollView(this).apply { clipToPadding = false }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(24))
         }
-        content.addView(label("Добро пожаловать, ${SessionManager.name(this)}", 14f, BochkinoColors.muted).apply {
+        content.addView(label("Добро пожаловать, ${user.name}", 14f, BochkinoColors.muted).apply {
             setPadding(0, dp(6), 0, dp(10))
         })
         search = inputField("Поиск по каталогу", android.text.InputType.TYPE_CLASS_TEXT).apply {
@@ -152,7 +151,7 @@ class CatalogueActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    private fun buildHeader(): View = LinearLayout(this).apply {
+    private fun buildHeader(name: String): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(18), 0, dp(18), 0)
@@ -165,7 +164,7 @@ class CatalogueActivity : AppCompatActivity() {
         addView(label("BOCHKINO", 22f, BochkinoColors.red, bold = true).apply { letterSpacing = .12f },
             LinearLayout.LayoutParams(0, -2, 1f))
         val profile = TextView(this@CatalogueActivity).apply {
-            text = SessionManager.name(this@CatalogueActivity).take(1).uppercase()
+            text = name.take(1).uppercase()
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(BochkinoColors.white)
@@ -188,6 +187,10 @@ class CatalogueActivity : AppCompatActivity() {
         request?.cancel()
         request = FilmRepository.loadFilms(this, requestedSection) { films, error ->
             if (requestedSection != section || isFinishing || isDestroyed) return@loadFilms
+            if (Accounts.get(this).user == null) {
+                returnToSignIn()
+                return@loadFilms
+            }
             if (error == null) loaded[requestedSection] = films
             allFilms = films
             status.visibility = if (error == null) View.GONE else View.VISIBLE

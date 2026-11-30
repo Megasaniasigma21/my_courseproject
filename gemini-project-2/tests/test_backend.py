@@ -15,6 +15,7 @@
 
 import sys
 import logging
+import time
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
@@ -29,6 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from backend.main import app
 from backend.database import get_db, Base
 from backend.models import Movie, Category
+from backend.routes import auth
 from backend.utils.pnr import generate_pnr, is_valid_pnr, PNR_ALPHABET, PNR_LENGTH
 from backend.utils.video_meta import (
     format_duration,
@@ -74,7 +76,20 @@ def client(db_session):
     app.dependency_overrides.clear()
 
 
-def test_android_catalog_sections(client, db_session):
+@pytest.fixture
+def signed_in_client(client, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key()
+    monkeypatch.setattr(auth, "profile_key", lambda: key)
+    payload = {"name": "Test User", "email": "person@example.com", "password": "secret123"}
+    assert client.post("/api/auth/register", json=payload).status_code == 201
+    assert client.post("/api/auth/login", json=payload).status_code == 200
+    return client
+
+
+def test_android_catalog_sections(signed_in_client, db_session):
+    client = signed_in_client
     db_session.add(Category(id=2, name="Сериалы", slug="series"))
     assert client.get("/api/films?section=series").json() == []
     for index, (title, categories) in enumerate([
@@ -95,7 +110,8 @@ def test_android_catalog_sections(client, db_session):
     assert titles("/api/films") == ["Film", "Series", "Legacy", "Other"]
 
 
-def test_android_catalog_uses_database_and_absolute_media_urls(client, db_session):
+def test_android_catalog_uses_database_and_absolute_media_urls(signed_in_client, db_session):
+    client = signed_in_client
     movie = Movie(pnr="BCDFGH", title="Demo", description="Description", duration="10 sec",
                   quality="HD", poster_url="/media/posters/demo.jpg", banner="",
                   mobile_poster="", movie_page_url="/media/video/demo.webm",
@@ -657,14 +673,94 @@ def test_server_accounts_are_private_and_sessions_revocable(client, db_session, 
         assert data["user"]["name"] == "Test User"
         assert data["user"]["email"] == "person@example.com"
         assert "password_hash" not in data["user"]
-        assert db_session.query(AuthSession).one().token_hash != data["token"]
-        headers = {"Authorization": "Bearer " + data["token"]}
-        assert client.get("/api/auth/me", headers=headers).status_code == 200
-        assert client.post("/api/auth/logout", headers=headers).status_code == 204
-        assert client.get("/api/auth/me", headers=headers).status_code == 401
-        assert client.get("/api/auth/me", headers={"Authorization": "Bearer invalid"}).status_code == 401
+        assert set(data) == {"user"}
+        access, refresh = response.cookies[auth.ACCESS_COOKIE], response.cookies[auth.REFRESH_COOKIE]
+        access_claims, refresh_claims = auth.read_token(access, "access"), auth.read_token(refresh, "refresh")
+        assert access_claims["exp"] - access_claims["iat"] == 3600
+        assert refresh_claims["exp"] - refresh_claims["iat"] == 14 * 86400
+        assert db_session.query(AuthSession).one().token_hash == auth.token_digest(refresh)
+        access_header, refresh_header = response.headers.get_list("set-cookie")
+        assert "Max-Age=3600" in access_header and "Path=/api;" in access_header
+        assert "Max-Age=1209600" in refresh_header and "Path=/api/auth;" in refresh_header
+        assert all("HttpOnly" in header and "SameSite=strict" in header for header in (access_header, refresh_header))
+        assert client.get("/api/auth/me").json() == data["user"]
+        client.cookies.delete(auth.ACCESS_COOKIE)
+        logout = client.post("/api/auth/logout")
+        assert logout.status_code == 204
+        assert len(client.cookies) == 0
+        assert all("Max-Age=0" in header for header in logout.headers.get_list("set-cookie"))
+        assert client.get("/api/auth/me", headers={"Cookie": f"{auth.ACCESS_COOKIE}={access}"}).status_code == 401
+        assert client.post("/api/auth/refresh", headers={"Cookie": f"{auth.REFRESH_COOKIE}={refresh}"}).status_code == 401
     finally:
         profile_key.cache_clear()
+
+
+def test_access_expiration_refresh_rotation_and_replay(signed_in_client):
+    client = signed_in_client
+    access, refresh = client.cookies[auth.ACCESS_COOKIE], client.cookies[auth.REFRESH_COOKIE]
+    claims = auth.read_token(access, "access")
+    now = int(time.time())
+    expired = auth.make_token("access", int(claims["sub"]), claims["sid"], now - 3601, now - 1)
+    assert client.get("/api/films", headers={"Cookie": f"{auth.ACCESS_COOKIE}={expired}"}).status_code == 401
+    assert client.get("/api/films", headers={"Cookie": f"{auth.ACCESS_COOKIE}={refresh}"}).status_code == 401
+    assert client.post("/api/auth/refresh", headers={"Cookie": f"{auth.REFRESH_COOKIE}={access}"}).status_code == 401
+    assert client.get("/api/auth/me", headers={"Cookie": f"{auth.ACCESS_COOKIE}={access}.invalid"}).status_code == 401
+
+    client.cookies.delete(auth.ACCESS_COOKIE)
+    assert client.post("/api/auth/refresh").status_code == 204
+    assert client.cookies[auth.ACCESS_COOKIE] != access
+    assert client.cookies[auth.REFRESH_COOKIE] != refresh
+    assert auth.read_token(client.cookies[auth.REFRESH_COOKIE], "refresh")["exp"] == auth.read_token(refresh, "refresh")["exp"]
+    assert client.get("/api/films").status_code == 200
+    assert client.post("/api/auth/refresh", headers={"Cookie": f"{auth.REFRESH_COOKIE}={refresh}"}).status_code == 401
+    assert client.get("/api/auth/me").status_code == 401
+    assert client.post("/api/auth/refresh").status_code == 401
+
+
+def test_cookie_sessions_are_independent_and_require_same_origin(signed_in_client, db_session):
+    from backend.models import AuthSession
+
+    client = signed_in_client
+    credentials = {"email": "person@example.com", "password": "secret123"}
+    with TestClient(app, base_url="https://testserver") as other:
+        assert other.get("/api/films").status_code == 401
+        login = other.post("/api/auth/login", json=credentials)
+        assert login.status_code == 200
+        assert all("; Secure" in header for header in login.headers.get_list("set-cookie"))
+        assert other.get("/api/auth/me", headers={"Origin": "https://testserver"}).status_code == 200
+        assert other.post("/api/auth/logout", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert client.post("/api/auth/logout").status_code == 204
+        assert other.get("/api/auth/me").status_code == 200
+        db_session.query(AuthSession).one().expires_at = int(time.time()) - 1
+        db_session.commit()
+        assert other.get("/api/auth/me").status_code == 401
+        assert other.post("/api/auth/refresh").status_code == 401
+
+
+def test_jwt_session_migration_preserves_existing_accounts(monkeypatch):
+    from backend import database
+    from backend.models import User
+
+    migration_engine = create_engine("sqlite://")
+    monkeypatch.setattr(database, "engine", migration_engine)
+    try:
+        User.__table__.create(migration_engine)
+        with migration_engine.begin() as connection:
+            connection.execute(User.__table__.insert().values(
+                id=1, email_digest="digest", email_encrypted="email", name_encrypted="name", password_hash="hash"
+            ))
+            connection.execute(text("CREATE TABLE auth_sessions (token_hash VARCHAR(64) PRIMARY KEY, "
+                                    "user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)"))
+            connection.execute(text("INSERT INTO auth_sessions VALUES ('old-token-hash', 1, 4102444800)"))
+        database.run_migrations()
+        database.run_migrations()
+        with migration_engine.connect() as connection:
+            assert connection.execute(text("SELECT email_digest FROM users")).scalar_one() == "digest"
+            assert connection.execute(text("SELECT session_id FROM auth_sessions")).scalar_one() is None
+        assert any(index["unique"] and index["column_names"] == ["session_id"]
+                   for index in inspect(migration_engine).get_indexes("auth_sessions"))
+    finally:
+        migration_engine.dispose()
 
 
 def test_password_hash_has_unique_salt():

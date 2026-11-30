@@ -13,17 +13,14 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
     private val authExecutor = Executors.newSingleThreadExecutor()
+    private val accounts by lazy { Accounts.get(this) }
     private lateinit var emailInput: EditText
     private lateinit var passwordInput: EditText
     private lateinit var signInButton: com.google.android.material.button.MaterialButton
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SessionManager.clearLegacyStorage(this)
-        if (SessionManager.isSignedIn(this)) {
-            openCatalogue()
-            return
-        }
+        clearLegacyStorage()
 
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -70,6 +67,24 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(content)
         page.addView(scroll, LinearLayout.LayoutParams(-1, -1))
         installScreen(page)
+        restoreSession()
+    }
+
+    private fun restoreSession() {
+        signInButton.isEnabled = false
+        authExecutor.execute {
+            val result = runCatching { accounts.restore() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                signInButton.isEnabled = true
+                if (result.getOrNull() != null) openCatalogue()
+                else if (result.isFailure) MaterialAlertDialogBuilder(this)
+                    .setMessage("Не удалось проверить сохранённую сессию. Проверь подключение к серверу.")
+                    .setPositiveButton("Повторить") { _, _ -> restoreSession() }
+                    .setNegativeButton("Войти вручную", null)
+                    .show()
+            }
+        }
     }
 
     private fun signIn() {
@@ -87,13 +102,13 @@ class MainActivity : AppCompatActivity() {
         signInButton.isEnabled = false
         signInButton.text = "Проверяем…"
         authExecutor.execute {
-            val result = runCatching { Accounts.login(email, password) }
+            val result = runCatching { accounts.login(email, password) }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 signInButton.isEnabled = true
                 signInButton.text = "Войти"
                 if (result.isFailure) showMessage(result.exceptionOrNull()?.message ?: "Сервер недоступен")
                 else {
-                    SessionManager.signIn(this, result.getOrThrow())
                     passwordInput.text.clear()
                     openCatalogue()
                 }
@@ -110,28 +125,20 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this).setMessage(message).setPositiveButton("Понятно", null).show()
     }
 
+    private fun clearLegacyStorage() {
+        deleteDatabase("users.db")
+        getSharedPreferences("bochkino_session", 0).edit().clear().apply()
+        getSharedPreferences("bochkino_avatars", 0).edit().clear().apply()
+        java.io.File(filesDir, "avatars").listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+    }
+
     override fun onDestroy() {
         authExecutor.shutdown()
         super.onDestroy()
     }
 }
 
-internal object SessionManager {
-    @Volatile private var session: LoginResult? = null
-    fun isSignedIn(context: android.content.Context) = session != null
-    fun email(context: android.content.Context) = session?.user?.email.orEmpty()
-    fun name(context: android.content.Context) = session?.user?.name.orEmpty()
-    fun signIn(context: android.content.Context, result: LoginResult) { session = result }
-    fun signOut(context: android.content.Context) {
-        val token = session?.token
-        session = null
-        if (token != null) Thread { Accounts.logout(token) }.start()
-    }
-    fun clearLegacyStorage(context: android.content.Context) {
-        context.deleteDatabase("users.db")
-        context.getSharedPreferences("bochkino_session", 0).edit().clear().apply()
-        context.getSharedPreferences("bochkino_avatars", 0).edit().clear().apply()
-        val avatars = java.io.File(context.filesDir, "avatars")
-        avatars.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
-    }
+internal fun AppCompatActivity.returnToSignIn() {
+    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+    finish()
 }

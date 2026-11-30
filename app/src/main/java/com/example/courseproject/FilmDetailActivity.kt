@@ -24,11 +24,19 @@ class FilmDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Accounts.get(this).user == null) {
+            returnToSignIn()
+            return
+        }
         film = intent.readFilm() ?: run { finish(); return }
         showFilm(film!!)
         val selected = film!!
         FilmRepository.loadFilm(this, selected.id, selected) { refreshed ->
             if (!isFinishing && !isDestroyed) {
+                if (Accounts.get(this).user == null) {
+                    returnToSignIn()
+                    return@loadFilm
+                }
                 film = refreshed
                 showFilm(refreshed)
             }

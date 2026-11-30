@@ -21,6 +21,7 @@ class User(Base):
 class AuthSession(Base):
     __tablename__ = "auth_sessions"
     token_hash = Column(String(64), primary_key=True)
+    session_id = Column(String(64), unique=True, index=True)
     user_id = Column(Integer, nullable=False, index=True)
     expires_at = Column(Integer, nullable=False)
 

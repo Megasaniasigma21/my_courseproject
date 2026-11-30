@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import Category, Movie
+from backend.routes.auth import current_user
 
-router = APIRouter(tags=["Android catalogue"])
+router = APIRouter(tags=["Android catalogue"], dependencies=[Depends(current_user)])
 
 
 def serialize(movie: Movie, request: Request, categories: dict) -> dict:
