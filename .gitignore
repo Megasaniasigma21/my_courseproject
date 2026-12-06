@@ -14,9 +14,7 @@
 .cxx
 local.properties
 /gemini-project-2/media/
-# Local databases, backups, encryption keys and media
 /gemini-project-2/data/
-/gemini-project-2/media/
 *.db
 *.db-*
 *.db.*
@@ -27,6 +25,7 @@ local.properties
 *.keystore
 .env
 .env.*
+!.env.example
 *.mp4
 *.mkv
 *.webm
@@ -44,5 +43,6 @@ venv/
 build/
 tmp/
 output/
+desktop.ini
 /gemini-project-2/integration-staging/python/
 /gemini-project-2/integration-staging/android-before-server-auth/

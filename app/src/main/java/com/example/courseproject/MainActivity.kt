@@ -2,7 +2,6 @@ package com.example.courseproject
 
 import android.content.Intent
 import android.os.Bundle
-import android.util.Patterns
 import android.view.Gravity
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -14,7 +13,7 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private val authExecutor = Executors.newSingleThreadExecutor()
     private val accounts by lazy { Accounts.get(this) }
-    private lateinit var emailInput: EditText
+    private lateinit var usernameInput: EditText
     private lateinit var passwordInput: EditText
     private lateinit var signInButton: com.google.android.material.button.MaterialButton
 
@@ -41,12 +40,12 @@ class MainActivity : AppCompatActivity() {
         })
         content.addView(label("Войди, чтобы продолжить", 15f, BochkinoColors.muted))
 
-        emailInput = inputField("Электронная почта", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply {
+        usernameInput = inputField("Логин", android.text.InputType.TYPE_CLASS_TEXT).apply {
             setSingleLine()
             isSaveEnabled = false
-            contentDescription = "Электронная почта"
+            contentDescription = "Логин"
         }
-        content.addView(emailInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(34) })
+        content.addView(usernameInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(34) })
 
         passwordInput = inputField("Пароль", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
             setSingleLine()
@@ -81,6 +80,11 @@ class MainActivity : AppCompatActivity() {
                 else if (result.isFailure) MaterialAlertDialogBuilder(this)
                     .setMessage("Не удалось проверить сохранённую сессию. Проверь подключение к серверу.")
                     .setPositiveButton("Повторить") { _, _ -> restoreSession() }
+                    .setNeutralButton("Загрузки") { _, _ ->
+                        if (accounts.restoreOffline() != null) {
+                            startActivity(Intent(this, AccountActivity::class.java))
+                        } else showMessage("Нет сохранённого аккаунта. Подключитесь к серверу и войдите.")
+                    }
                     .setNegativeButton("Войти вручную", null)
                     .show()
             }
@@ -88,21 +92,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun signIn() {
-        val email = emailInput.text.toString().trim().lowercase()
+        val username = usernameInput.text.toString().trim()
         val password = passwordInput.text.toString()
-        if (email.isBlank() || password.isBlank()) {
-            showMessage("Заполни электронную почту и пароль.")
-            return
-        }
-        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-            showMessage("Проверь формат электронной почты.")
+        if (username.isBlank() || password.isEmpty()) {
+            showMessage("Введи логин и пароль.")
             return
         }
 
         signInButton.isEnabled = false
         signInButton.text = "Проверяем…"
         authExecutor.execute {
-            val result = runCatching { accounts.login(email, password) }
+            val result = runCatching { accounts.login(username, password) }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 signInButton.isEnabled = true

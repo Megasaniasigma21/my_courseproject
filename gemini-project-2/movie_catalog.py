@@ -3,26 +3,25 @@
 import argparse
 import shutil
 import sqlite3
+import subprocess
 import sys
 from contextlib import ExitStack, closing
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-def find_backend(project):
-    folders = [project] if project else [
-        Path(__file__).resolve().parent, Path.cwd(), Path("C:/My_corseproject")
-    ]
-    for folder in folders:
-        for root in (folder, folder / "gemini-project-2"):
-            if (root / "data/cinema.db").is_file():
-                return root.resolve()
-    raise ValueError("База data/cinema.db не найдена. Укажите папку проекта через --project.")
+from backend.config import settings
+from backend.database import init_db
+from backend.utils.pnr import generate_pnr
+from backend.utils.video_meta import extract_video_metadata
+from db.migrate_duration_sec import parse_duration_to_sec
 
 
-def connect(root, mode):
-    uri = (root / "data/cinema.db").as_uri() + "?mode=" + mode
+def connect(mode):
+    uri = settings.DB_PATH.as_uri() + "?mode=" + mode
     db = sqlite3.connect(uri, uri=True, timeout=10)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
     return db
 
 
@@ -53,7 +52,7 @@ def ask_text(label, default=""):
 
 def category_list(db):
     return {str(c["id"]): c["name"] for c in db.execute(
-        "SELECT id, name FROM categories ORDER BY id"
+        "SELECT id, name FROM categories WHERE id <> 0 ORDER BY id"
     )}
 
 
@@ -94,18 +93,17 @@ def save_movie(db, media, sources, details, generate_pnr):
             except FileExistsError:
                 continue
 
-            banner_url, poster_url, video_url = ["/media/" + p.as_posix() for p in paths]
-            if video.suffix.lower() == ".mp4":
-                video_url = "/movie/" + paths[2].as_posix()
+            banner_url, poster_url = ("/media/" + path.as_posix() for path in paths[:2])
+            video_url = "/movie/" + paths[2].as_posix()
             # Открываем транзакцию записи только после копирования большого видео.
             with db:
                 db.execute("""
                     INSERT INTO movies (
-                        pnr, title, description, duration, quality, category_ids,
+                        pnr, title, description, duration, quality, category_ids, duration_sec,
                         banner, poster_url, mobile_poster, movie_page_url,
                         banner_desktop_url, banner_mobile_url, is_hero_banner,
-                        is_new_and_popular, is_new_popular, is_popular, is_new
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)
+                        is_series, category_tag, rating_manual
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'none', 0)
                 """, (pnr, *details, banner_url, poster_url, poster_url, video_url,
                       banner_url, poster_url))
             cleanup.pop_all()
@@ -113,11 +111,7 @@ def save_movie(db, media, sources, details, generate_pnr):
     raise ValueError("Не удалось подобрать свободный код фильма.")
 
 
-def add_movie(root):
-    # Это автономные модули проекта. Импорт backend целиком запустил бы FastAPI.
-    from pnr import generate_pnr
-    from video_meta import extract_video_metadata
-
+def add_movie():
     images = (".jpg", ".jpeg", ".png", ".webp")
     banner = ask_file("баннера", images)
     poster = ask_file("постера", images)
@@ -127,17 +121,18 @@ def add_movie(root):
     meta = extract_video_metadata(video)
     duration = ask_text("Длительность", meta["duration_formatted"] if meta["duration_seconds"] > 0 else "")
     quality = ask_text("Качество", meta["quality_label"] if meta["backend"] != "fallback" else "")
-    with closing(connect(root, "rw")) as db:
+    with closing(connect("rw")) as db:
         categories = select_categories(db)
         print("Копирование файлов…")
-        pnr = save_movie(db, root / "media", (banner, poster, video),
-                         (title, description, duration, quality, categories), generate_pnr)
+        pnr = save_movie(db, settings.MEDIA_DIR, (banner, poster, video),
+                         (title, description, duration, quality, categories, parse_duration_to_sec(duration)),
+                         generate_pnr)
     print(f"Добавлен фильм «{title}». Код PNR: {pnr}")
 
 
-def search_movies(root):
+def search_movies():
     query = ask_text("Название, часть названия, ID или код PNR")
-    with closing(connect(root, "ro")) as db:
+    with closing(connect("ro")) as db:
         db.create_function("casefold", 1, str.casefold)
         categories = category_list(db)
         rows = db.execute("""
@@ -154,7 +149,7 @@ def search_movies(root):
             print(f"Категории: {names or '—'}")
             for label, key in (
                 ("Описание", "description"), ("Длительность", "duration"), ("Качество", "quality"),
-                ("Год", "year"), ("Жанр", "genre"), ("Рейтинг", "rating"), ("Автор", "creator"),
+                ("Год", "year"), ("Рейтинг", "rating"),
                 ("Баннер", "banner"), ("Постер", "poster_url"), ("Мобильный постер", "mobile_poster"),
                 ("Видео", "movie_page_url"), ("Трейлер", "trailer"),
             ):
@@ -166,17 +161,24 @@ def search_movies(root):
 def main():
     parser = argparse.ArgumentParser(description="Добавление и поиск фильмов Bochflix")
     parser.add_argument("--project", type=Path, help="Папка проекта или gemini-project-2")
-    root = find_backend(parser.parse_args().project)
-    sys.path.insert(0, str(root / "backend/utils"))
-    print(f"Каталог: {root}")
+    project = parser.parse_args().project
+    if project is not None:
+        script = next((p for p in (project / "movie_catalog.py", project / "gemini-project-2" / "movie_catalog.py")
+                       if p.is_file()), None)
+        if script is None:
+            parser.error("В указанном проекте не найден movie_catalog.py")
+        if script.resolve() != Path(__file__).resolve():
+            raise SystemExit(subprocess.call([sys.executable, str(script.resolve())], cwd=script.resolve().parent))
+    init_db()
+    print(f"Каталог: {settings.DB_PATH}")
     while True:
         print("\n1 — Добавить фильм\n2 — Найти фильм\n0 — Выход")
         choice = input("Выбор: ").strip()
         try:
             if choice == "1":
-                add_movie(root)
+                add_movie()
             elif choice == "2":
-                search_movies(root)
+                search_movies()
             elif choice == "0":
                 return
             else:

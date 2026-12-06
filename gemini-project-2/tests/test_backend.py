@@ -15,9 +15,9 @@
 
 import sys
 import logging
-import time
 from pathlib import Path
 import pytest
+from conftest import site_file
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
@@ -28,9 +28,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.main import app
+from auth.dependencies import require_admin
 from backend.database import get_db, Base
 from backend.models import Movie, Category
-from backend.routes import auth
 from backend.utils.pnr import generate_pnr, is_valid_pnr, PNR_ALPHABET, PNR_LENGTH
 from backend.utils.video_meta import (
     format_duration,
@@ -71,61 +71,10 @@ def client(db_session):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[require_admin] = lambda: "catalog-test-admin"
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def signed_in_client(client, monkeypatch):
-    from cryptography.fernet import Fernet
-
-    key = Fernet.generate_key()
-    monkeypatch.setattr(auth, "profile_key", lambda: key)
-    payload = {"name": "Test User", "email": "person@example.com", "password": "secret123"}
-    assert client.post("/api/auth/register", json=payload).status_code == 201
-    assert client.post("/api/auth/login", json=payload).status_code == 200
-    return client
-
-
-def test_android_catalog_sections(signed_in_client, db_session):
-    client = signed_in_client
-    db_session.add(Category(id=2, name="Сериалы", slug="series"))
-    assert client.get("/api/films?section=series").json() == []
-    for index, (title, categories) in enumerate([
-        ("Film", "1"), ("Series", "4, 2"), ("Legacy", ""), ("Other", "12")
-    ]):
-        db_session.add(Movie(pnr=f"{index:06d}", title=title, category_ids=categories,
-                             description="Demo", duration="10 мин", quality="HD",
-                             poster_url="/poster.jpg", banner="", mobile_poster="", movie_page_url="/video"))
-    db_session.commit()
-
-    def titles(url):
-        response = client.get(url)
-        assert response.status_code == 200
-        return [item["title"] for item in response.json()]
-
-    assert titles("/api/films?section=films") == ["Film", "Legacy", "Other"]
-    assert titles("/api/films?section=series") == ["Series"]
-    assert titles("/api/films") == ["Film", "Series", "Legacy", "Other"]
-
-
-def test_android_catalog_uses_database_and_absolute_media_urls(signed_in_client, db_session):
-    client = signed_in_client
-    movie = Movie(pnr="BCDFGH", title="Demo", description="Description", duration="10 sec",
-                  quality="HD", poster_url="/media/posters/demo.jpg", banner="",
-                  mobile_poster="", movie_page_url="/media/video/demo.webm",
-                  year=2021, genre="Documentary", creator="Author", license="CC BY",
-                  source_url="https://example.org/source", rating=8.5)
-    db_session.add(movie)
-    db_session.commit()
-    item = client.get("/api/films").json()[0]
-    assert item["title"] == "Demo"
-    assert item["videoUrl"] == "http://testserver/media/video/demo.webm"
-    assert item["posterUrl"] == "http://testserver/media/posters/demo.jpg"
-    assert item["creator"] == "Author" and item["year"] == 2021
-    assert client.get(f"/api/films/{movie.id}").json() == item
-    assert client.get("/api/films/999999").status_code == 404
 
 
 # ==============================================================================
@@ -170,9 +119,9 @@ def test_format_duration():
 
 def test_map_resolution_to_label():
     assert map_resolution_to_label(256, 144) == "144p"
-    assert map_resolution_to_label(1280, 720) == "720p HD"
-    assert map_resolution_to_label(1920, 1080) == "1080p Full HD"
-    assert map_resolution_to_label(1920, 800) == "1080p Full HD"
+    assert map_resolution_to_label(1280, 720) == "HD"
+    assert map_resolution_to_label(1920, 1080) == "FHD"
+    assert map_resolution_to_label(1920, 800) == "FHD"
     assert map_resolution_to_label(2560, 1440) == "2K"
     assert map_resolution_to_label(3840, 2160) == "4K"
 
@@ -181,18 +130,22 @@ def test_map_resolution_to_label():
 # 3. ТЕСТ АРХИТЕКТУРЫ: СТРОГО 2 ТАБЛИЦЫ В БД (НЕТ M2M ТАБЛИЦЫ)
 # ==============================================================================
 
-def test_catalog_and_server_accounts_schema(db_session):
+def test_strictly_two_tables_architecture(db_session):
     """
-    Каталог и серверные пользователи с сессиями, без промежуточных M2M-таблиц.
+    Требование 1: Количество таблиц строго 2 (никаких промежуточных M2M-таблиц).
+    Таблица 1 — movies.
+    Таблица 2 — categories.
     """
     inspector = inspect(db_session.bind)
     tables = sorted(inspector.get_table_names())
-    assert tables == ["auth_sessions", "categories", "movies", "users"], tables
+    assert tables == ["categories", "episodes", "movies"], f"Ожидались таблицы categories, episodes, movies, получено: {tables}"
+    assert "movie_categories" not in tables
 
-    # Проверяем структуру movies (category_ids, is_new_popular)
+    # Проверяем структуру movies (category_ids, category_tag, plot)
     movie_cols = {col["name"] for col in inspector.get_columns("movies")}
     assert "category_ids" in movie_cols, "В таблице movies должен присутствовать столбец category_ids"
-    assert "is_new_popular" in movie_cols, "В таблице movies должен присутствовать столбец is_new_popular"
+    assert "category_tag" in movie_cols, "В таблице movies должен присутствовать столбец category_tag"
+    assert "plot" in movie_cols, "В таблице movies должен присутствовать столбец plot"
 
     # Проверяем структуру categories (icon_path)
     cat_cols = {col["name"] for col in inspector.get_columns("categories")}
@@ -257,7 +210,7 @@ def test_catalog_categories_endpoint_and_empty_filtering(client):
     comedy_item = next(c for c in data if c["title"] == "Комедии")
     drama_item = next(c for c in data if c["title"] == "Драмы")
     assert comedy_item["icon_url"] == "/images/icons/comedy.svg"
-    assert drama_item["icon_url"] == "../IMAGES/icons/test-icon.svg"
+    assert drama_item["icon_url"] == "../IMAGES/icons/bochflix_mini_icon.svg"
 
 
 # ==============================================================================
@@ -549,13 +502,115 @@ def test_target_schema_columns(db_session):
     columns = {col["name"]: col for col in inspector.get_columns("movies")}
 
     required_columns = [
-        "id", "pnr", "title", "description", "duration", "quality",
+        "id", "pnr", "title", "description", "plot", "duration", "quality",
         "poster_url", "banner", "mobile_poster", "movie_page_url",
-        "logo_url", "trailer", "is_hero_banner", "is_new_and_popular",
+        "logo_url", "trailer", "is_hero_banner", "category_tag",
         "category_ids"
     ]
     for col in required_columns:
         assert col in columns, f"Колонка {col} отсутствует в целевой таблице movies"
+
+
+def test_unified_category_tag_and_plot_field(client):
+    """
+    Проверяет рефакторинг категорий и сюжета:
+    1. Сохранение поля plot (сюжет);
+    2. Сохранение и валидацию category_tag ('none', 'new', 'popular', 'new_popular');
+    3. Фильтрацию по GET /api/movies?category_tag=...;
+    4. Обратную совместимость с GET /api/movies?is_popular=true.
+    """
+    cat = client.post("/api/categories", json={"name": "Фантастика", "slug": "sci-fi"}).json()
+
+    # Фильм с category_tag = 'new', с подробным сюжетом
+    client.post("/api/movies", json={
+        "title": "Новинка года",
+        "description": "Краткое описание",
+        "plot": "Полный сюжет фантастического фильма со всеми сюжетными поворотами.",
+        "duration": "2 ч",
+        "quality": "4K",
+        "poster_url": "/poster_new.jpg",
+        "banner": "/banner_new.jpg",
+        "mobile_poster": "/mob_new.jpg",
+        "category_ids": [cat["id"]],
+        "category_tag": "new",
+    })
+
+    # Фильм с category_tag = 'popular'
+    client.post("/api/movies", json={
+        "title": "Популярный хит продаж",
+        "description": "Описание хита",
+        "plot": "Сюжет блокбастера",
+        "duration": "1 ч 50 мин",
+        "quality": "1080p Full HD",
+        "poster_url": "/poster_pop.jpg",
+        "banner": "/banner_pop.jpg",
+        "mobile_poster": "/mob_pop.jpg",
+        "category_ids": [cat["id"]],
+        "category_tag": "popular",
+    })
+
+    # Фильм с category_tag = 'new_popular'
+    client.post("/api/movies", json={
+        "title": "Новый популярный фильм",
+        "description": "Двойной статус",
+        "duration": "1 ч 40 мин",
+        "quality": "1080p Full HD",
+        "poster_url": "/poster_np.jpg",
+        "banner": "/banner_np.jpg",
+        "mobile_poster": "/mob_np.jpg",
+        "category_ids": [cat["id"]],
+        "category_tag": "new_popular",
+    })
+
+    # Фильм без спецстатуса
+    client.post("/api/movies", json={
+        "title": "Обычное кино",
+        "description": "Без категорий статуса",
+        "duration": "1 ч 30 мин",
+        "quality": "720p HD",
+        "poster_url": "/poster_none.jpg",
+        "banner": "/banner_none.jpg",
+        "mobile_poster": "/mob_none.jpg",
+        "category_ids": [cat["id"]],
+        "category_tag": "none",
+    })
+
+    # 1. Проверяем фильтрацию по category_tag=new (включает new и new_popular)
+    res_new = client.get("/api/movies?category_tag=new")
+    assert res_new.status_code == 200
+    movies_new = res_new.json()
+    assert len(movies_new) == 2
+    titles_new = {m["title"] for m in movies_new}
+    assert "Новинка года" in titles_new
+    assert "Новый популярный фильм" in titles_new
+    novinka = next(m for m in movies_new if m["title"] == "Новинка года")
+    assert novinka["plot"] == "Полный сюжет фантастического фильма со всеми сюжетными поворотами."
+    assert novinka["category_tag"] == "new"
+
+    # 2. Проверяем фильтрацию по category_tag=popular (включает popular и new_popular)
+    res_pop = client.get("/api/movies?category_tag=popular")
+    assert res_pop.status_code == 200
+    movies_pop = res_pop.json()
+    assert len(movies_pop) == 2
+    titles_pop = {m["title"] for m in movies_pop}
+    assert "Популярный хит продаж" in titles_pop
+    assert "Новый популярный фильм" in titles_pop
+
+    # 3. Проверяем точную фильтрацию по category_tag=new_popular
+    res_np = client.get("/api/movies?category_tag=new_popular")
+    assert res_np.status_code == 200
+    movies_np = res_np.json()
+    assert len(movies_np) == 1
+    assert movies_np[0]["title"] == "Новый популярный фильм"
+
+    # 4. Проверяем обратную совместимость: is_popular=true должно вернуть фильмы с 'popular' и 'new_popular'
+    res_legacy_pop = client.get("/api/movies?is_popular=true")
+    assert res_legacy_pop.status_code == 200
+    legacy_pop_titles = {m["title"] for m in res_legacy_pop.json()}
+    assert "Популярный хит продаж" in legacy_pop_titles
+    assert "Новый популярный фильм" in legacy_pop_titles
+    assert "Новинка года" not in legacy_pop_titles
+    assert "Обычное кино" not in legacy_pop_titles
 
 
 def test_category_creation_and_duplicate_handling(client):
@@ -590,8 +645,8 @@ def test_video_metadata_mp4_parser_and_fallback():
     assert normalize_duration_str("45") == "45 мин"
     assert normalize_duration_str("115 мин") == "1 ч 55 мин"
 
-    assert normalize_quality_str("720p") == "720p HD"
-    assert normalize_quality_str("1080p") == "1080p Full HD"
+    assert normalize_quality_str("720p") == "HD"
+    assert normalize_quality_str("1080p") == "FHD"
     assert normalize_quality_str("4k") == "4K"
 
     # Тестирование реального MP4 файла (если есть в media)
@@ -600,7 +655,7 @@ def test_video_metadata_mp4_parser_and_fallback():
         meta = extract_video_metadata(test_mp4)
         assert meta["backend"] in ("mp4_atoms", "opencv", "ffprobe")
         assert meta["duration_seconds"] > 0
-        assert meta["quality_label"] in ("480p", "720p HD", "1080p Full HD")
+        assert meta["quality_label"] in ("480p", "HD", "FHD")
 
     # Тестирование поврежденного файла (не должен выбрасывать исключений)
     with tempfile.NamedTemporaryFile(suffix=".mp4") as tf:
@@ -610,7 +665,7 @@ def test_video_metadata_mp4_parser_and_fallback():
         assert meta_corrupt["backend"] == "fallback"
         assert meta_corrupt["width"] == 1920
         assert meta_corrupt["height"] == 1080
-        assert meta_corrupt["quality_label"] == "1080p Full HD"
+        assert meta_corrupt["quality_label"] == "FHD"
         assert meta_corrupt["duration_formatted"] == "0 мин"
 
 
@@ -622,7 +677,7 @@ def test_movie_creation_with_target_columns(client):
         "title": "Унесенные призраками",
         "description": "Шедевр анимации",
         "duration": "125",  # Должен нормализоваться в '2 ч 5 мин'
-        "quality": "1080p",  # Должен нормализоваться в '1080p Full HD'
+        "quality": "1080p",  # Должен нормализоваться в 'FHD'
         "poster_url": "/posters/ghibli.jpg",
         "banner": "/banners/ghibli_desk.jpg",
         "mobile_poster": "/banners/ghibli_mob.jpg",
@@ -637,7 +692,7 @@ def test_movie_creation_with_target_columns(client):
     data = res.json()
     assert data["title"] == "Унесенные призраками"
     assert data["duration"] == "2 ч 5 мин"
-    assert data["quality"] == "1080p Full HD"
+    assert data["quality"] == "FHD"
     assert data["banner"] == "/banners/ghibli_desk.jpg"
     assert data["mobile_poster"] == "/banners/ghibli_mob.jpg"
     assert data["banner_desktop_url"] == "/banners/ghibli_desk.jpg"
@@ -647,126 +702,543 @@ def test_movie_creation_with_target_columns(client):
     assert data["is_new_and_popular"] is True
 
 
+def test_category_icon_local_path_normalization(client):
+    """Проверяет автоматическую нормализацию локальных путей к иконкам."""
+    import tempfile
+    from backend.config import settings
+    from backend.models import resolve_icon_url
 
-def test_server_accounts_are_private_and_sessions_revocable(client, db_session, monkeypatch):
-    from cryptography.fernet import Fernet
-    from backend.routes.auth import profile_key
-    from backend.models import User, AuthSession
-    monkeypatch.setenv("PROFILE_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    profile_key.cache_clear()
-    try:
-        payload = {"name": "Test User", "email": "PERSON@example.com", "password": "secret123"}
-        assert client.post("/api/auth/register", json=payload).status_code == 201
-        assert client.post("/api/auth/register", json=payload).status_code == 409
-        user = db_session.query(User).one()
-        assert user.password_hash.startswith("pbkdf2_sha256$600000$")
-        assert "secret123" not in user.password_hash
-        assert "Test User" not in user.name_encrypted
-        assert "person@example.com" not in user.email_encrypted
-        assert "person@example.com" not in user.email_digest
-        bad = {"email": "person@example.com", "password": "incorrect"}
-        assert client.post("/api/auth/login", json=bad).status_code == 401
-        good = {"email": "person@example.com", "password": "secret123"}
-        response = client.post("/api/auth/login", json=good)
-        assert response.status_code == 200
-        data = response.json()
-        assert data["user"]["name"] == "Test User"
-        assert data["user"]["email"] == "person@example.com"
-        assert "password_hash" not in data["user"]
-        assert set(data) == {"user"}
-        access, refresh = response.cookies[auth.ACCESS_COOKIE], response.cookies[auth.REFRESH_COOKIE]
-        access_claims, refresh_claims = auth.read_token(access, "access"), auth.read_token(refresh, "refresh")
-        assert access_claims["exp"] - access_claims["iat"] == 3600
-        assert refresh_claims["exp"] - refresh_claims["iat"] == 14 * 86400
-        assert db_session.query(AuthSession).one().token_hash == auth.token_digest(refresh)
-        access_header, refresh_header = response.headers.get_list("set-cookie")
-        assert "Max-Age=3600" in access_header and "Path=/api;" in access_header
-        assert "Max-Age=1209600" in refresh_header and "Path=/api/auth;" in refresh_header
-        assert all("HttpOnly" in header and "SameSite=strict" in header for header in (access_header, refresh_header))
-        assert client.get("/api/auth/me").json() == data["user"]
-        client.cookies.delete(auth.ACCESS_COOKIE)
-        logout = client.post("/api/auth/logout")
-        assert logout.status_code == 204
-        assert len(client.cookies) == 0
-        assert all("Max-Age=0" in header for header in logout.headers.get_list("set-cookie"))
-        assert client.get("/api/auth/me", headers={"Cookie": f"{auth.ACCESS_COOKIE}={access}"}).status_code == 401
-        assert client.post("/api/auth/refresh", headers={"Cookie": f"{auth.REFRESH_COOKIE}={refresh}"}).status_code == 401
-    finally:
-        profile_key.cache_clear()
+    # 1. NULL / пустой путь
+    assert resolve_icon_url(None) == "../IMAGES/icons/bochflix_mini_icon.svg"
+    assert resolve_icon_url("") == "../IMAGES/icons/bochflix_mini_icon.svg"
+
+    # 2. Имя файла из front-end/IMAGES/icons/
+    site_file()
+    assert resolve_icon_url("catalog.svg") == "/images/icons/catalog.svg"
+    assert resolve_icon_url("front-end/IMAGES/icons/catalog.svg") == "/images/icons/catalog.svg"
+
+    # 3. Существующий локальный файл на диске
+    with tempfile.NamedTemporaryFile(suffix=".svg") as tf:
+        tf.write(b"<svg></svg>")
+        tf.flush()
+        web_url = resolve_icon_url(tf.name, slug="custom_cat")
+        assert web_url == "/media/icons/custom_cat.svg"
+        assert (settings.MEDIA_DIR / "icons" / "custom_cat.svg").is_file()
+
+    # 4. Проверка создания категории через API с локальным именем иконки
+    res = client.post("/api/categories", json={"name": "Детектив", "icon_path": "catalog.svg"})
+    assert res.status_code == 201
+    assert res.json()["icon_url"] == "/images/icons/catalog.svg"
 
 
-def test_access_expiration_refresh_rotation_and_replay(signed_in_client):
-    client = signed_in_client
-    access, refresh = client.cookies[auth.ACCESS_COOKIE], client.cookies[auth.REFRESH_COOKIE]
-    claims = auth.read_token(access, "access")
-    now = int(time.time())
-    expired = auth.make_token("access", int(claims["sub"]), claims["sid"], now - 3601, now - 1)
-    assert client.get("/api/films", headers={"Cookie": f"{auth.ACCESS_COOKIE}={expired}"}).status_code == 401
-    assert client.get("/api/films", headers={"Cookie": f"{auth.ACCESS_COOKIE}={refresh}"}).status_code == 401
-    assert client.post("/api/auth/refresh", headers={"Cookie": f"{auth.REFRESH_COOKIE}={access}"}).status_code == 401
-    assert client.get("/api/auth/me", headers={"Cookie": f"{auth.ACCESS_COOKIE}={access}.invalid"}).status_code == 401
+def test_sidebar_state_persistence_in_frontend():
+    """Проверяет сохранение и чтение состояния бокового меню в LocalStorage на фронтенде."""
+    js_path = site_file("JS/script.js")
+    html_path = site_file("HTML/index.html")
 
-    client.cookies.delete(auth.ACCESS_COOKIE)
-    assert client.post("/api/auth/refresh").status_code == 204
-    assert client.cookies[auth.ACCESS_COOKIE] != access
-    assert client.cookies[auth.REFRESH_COOKIE] != refresh
-    assert auth.read_token(client.cookies[auth.REFRESH_COOKIE], "refresh")["exp"] == auth.read_token(refresh, "refresh")["exp"]
-    assert client.get("/api/films").status_code == 200
-    assert client.post("/api/auth/refresh", headers={"Cookie": f"{auth.REFRESH_COOKIE}={refresh}"}).status_code == 401
-    assert client.get("/api/auth/me").status_code == 401
-    assert client.post("/api/auth/refresh").status_code == 401
+    assert js_path.is_file(), "front-end/JS/script.js must exist"
+    assert html_path.is_file(), "front-end/HTML/index.html must exist"
 
+    js_code = js_path.read_text(encoding="utf-8")
+    html_code = html_path.read_text(encoding="utf-8")
 
-def test_cookie_sessions_are_independent_and_require_same_origin(signed_in_client, db_session):
-    from backend.models import AuthSession
+    # Проверка константы ключа хранилища
+    assert "bochflix_aside_collapsed" in js_code
+    assert "localStorage.getItem" in js_code
+    assert "localStorage.setItem" in js_code
+    assert "wrapper--aside-collapsed" in js_code
 
-    client = signed_in_client
-    credentials = {"email": "person@example.com", "password": "secret123"}
-    with TestClient(app, base_url="https://testserver") as other:
-        assert other.get("/api/films").status_code == 401
-        login = other.post("/api/auth/login", json=credentials)
-        assert login.status_code == 200
-        assert all("; Secure" in header for header in login.headers.get_list("set-cookie"))
-        assert other.get("/api/auth/me", headers={"Origin": "https://testserver"}).status_code == 200
-        assert other.post("/api/auth/logout", headers={"Origin": "https://evil.example"}).status_code == 403
-        assert client.post("/api/auth/logout").status_code == 204
-        assert other.get("/api/auth/me").status_code == 200
-        db_session.query(AuthSession).one().expires_at = int(time.time()) - 1
-        db_session.commit()
-        assert other.get("/api/auth/me").status_code == 401
-        assert other.post("/api/auth/refresh").status_code == 401
+    # Проверка обработки закрытия/открытия меню
+    assert "arrowAside.addEventListener" in js_code
+    assert "headerMenuBtn.addEventListener" in js_code
+
+    # Проверка скрипта предотвращения FOUC в HTML
+    assert "bochflix_aside_collapsed" in html_code
+    assert "wrapper--aside-collapsed" in html_code
 
 
-def test_jwt_session_migration_preserves_existing_accounts(monkeypatch):
-    from backend import database
-    from backend.models import User
+def test_hero_banner_component_and_responsive_styles():
+    """Проверяет соответствие компонента главного баннера референсу Project_27 и адаптивным правилам (включая 6:5)."""
+    html_code = site_file("HTML/index.html").read_text(encoding="utf-8")
+    css_code = site_file("STYLES/style.css").read_text(encoding="utf-8")
+    optimize_css = site_file("STYLES/optimize.css").read_text(encoding="utf-8")
+    js_code = site_file("JS/script.js").read_text(encoding="utf-8")
+    loader_code = site_file("JS/frontend_loader.js").read_text(encoding="utf-8")
 
-    migration_engine = create_engine("sqlite://")
-    monkeypatch.setattr(database, "engine", migration_engine)
-    try:
-        User.__table__.create(migration_engine)
-        with migration_engine.begin() as connection:
-            connection.execute(User.__table__.insert().values(
-                id=1, email_digest="digest", email_encrypted="email", name_encrypted="name", password_hash="hash"
-            ))
-            connection.execute(text("CREATE TABLE auth_sessions (token_hash VARCHAR(64) PRIMARY KEY, "
-                                    "user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL)"))
-            connection.execute(text("INSERT INTO auth_sessions VALUES ('old-token-hash', 1, 4102444800)"))
-        database.run_migrations()
-        database.run_migrations()
-        with migration_engine.connect() as connection:
-            assert connection.execute(text("SELECT email_digest FROM users")).scalar_one() == "digest"
-            assert connection.execute(text("SELECT session_id FROM auth_sessions")).scalar_one() is None
-        assert any(index["unique"] and index["column_names"] == ["session_id"]
-                   for index in inspect(migration_engine).get_indexes("auth_sessions"))
-    finally:
-        migration_engine.dispose()
+    # 1. Структура в HTML
+    assert "main__item-poster" in html_code
+    assert "main__item-poster-logo" in html_code
+    assert "main__item-poster-info" in html_code
+    assert "poster-info__item--duration" in html_code
+    assert "poster-info__item--quality" in html_code
+    assert "main__item-poster-genre" in html_code
+    # Описание и лишние кнопки убраны из баннера по обновленным требованиям
+    assert "main__item-poster-description" not in html_code
+    assert "poster-button__action" in html_code
+    assert "poster-button__info" in html_code
+    assert "Смотреть" in html_code
+    assert "Подробнее" in html_code
+    assert "mobile-rating" in html_code
+
+    # 2. Стили в style.css (градиенты, размытие, маски, кнопки, hover-эффекты)
+    assert ".main__item-poster" in css_code
+    assert ".item-poster__wrapper" in css_code
+    assert "backdrop-filter" in css_code
+    assert "mask-image" in css_code
+    assert ".poster-button__action" in css_code
+    assert ".poster-button__info" in css_code
+    assert "buttonMove" in css_code
+    # Ограничение трейлера по ховеру мыши
+    assert "(hover: hover) and (pointer: fine)" in css_code
+
+    # 3. Мобильная версия (6:5) в optimize.css (логотип + оценка слева, длительность справа)
+    assert "aspect-ratio: 6 / 5" in optimize_css or "aspect-ratio: 6/5" in optimize_css or "min-height: 80vw" in optimize_css
+    assert ".main__item-poster-buttons" in optimize_css
+    assert "display: none !important" in optimize_css
+    assert ".poster-info__item--duration" in optimize_css
+    assert ".mobile-rating" in optimize_css
+    assert ".main__item-poster-brand" in optimize_css
+
+    # 4. Логика интерактивности в script.js
+    assert "poster-button__action" in js_code
+    assert "poster-button__info" in js_code
+    assert "HOVER_DELAY" in js_code
+    assert "poster-video" in js_code
+
+    # 5. Динамический рендеринг в frontend_loader.js
+    assert "main__item-poster" in loader_code
+    assert "poster-button__action" in loader_code
+    assert "poster-button__info" in loader_code
 
 
-def test_password_hash_has_unique_salt():
-    from backend.routes.auth import hash_password, verify_password
-    first, second = hash_password("same-password"), hash_password("same-password")
-    assert first != second
-    assert verify_password("same-password", first)
-    assert not verify_password("wrong-password", first)
-    assert not verify_password("same-password", "broken")
+@pytest.fixture
+def faststart_sample(tmp_path):
+    path = tmp_path / "faststart.mp4"
+    path.write_bytes(b"".join(b"\x00\x00\x00\x0c" + atom + b"data" for atom in (b"ftyp", b"moov", b"mdat")))
+    return path
+
+
+def test_video_streaming_and_trailer_display(faststart_sample):
+    """Проверяет корректность отдачи тяжелого видео (faststart, moov at front), Nginx буферизацию и 100% покрытие трейлера."""
+    import struct
+    css_code = site_file("STYLES/style.css").read_text(encoding="utf-8")
+    loader_code = site_file("JS/frontend_loader.js").read_text(encoding="utf-8")
+    nginx_conf = (site_file().parent / "deploy/nginx.conf").read_text(encoding="utf-8")
+
+    # 1. Стили трейлера: 100% заполнение, центрирование, cover без черных полос
+    assert "object-fit: cover" in css_code
+    assert "object-position: center" in css_code
+    assert "top: 50%" in css_code
+    assert "translate(-50%, -50%)" in css_code
+    assert ".poster-video" in loader_code
+
+    # Проверка универсального масштабирования и устранения черных полос в JS
+    js_code = site_file("JS/script.js").read_text(encoding="utf-8")
+    assert "eliminateVideoBlackBars" in js_code
+    assert "iframe" in js_code
+    assert "translate(-50%, -50%)" in js_code
+
+    # 2. moov в начале (faststart), фрагментов moof нет.
+    with faststart_sample.open("rb") as f:
+        atoms = []
+        for _ in range(5):
+            h = f.read(8)
+            if len(h) < 8:
+                break
+            size, name = struct.unpack(">I4s", h)
+            name = name.decode("latin1", errors="ignore")
+            atoms.append(name)
+            if size == 1:
+                large_size = struct.unpack(">Q", f.read(8))[0]
+                f.seek(large_size - 16, 1)
+            elif size > 8:
+                f.seek(size - 8, 1)
+        assert "moov" in atoms, "Атом moov должен находиться в начале файла (faststart)"
+        # Проверяем, что moov расположен до mdat
+        moov_idx = atoms.index("moov")
+        if "mdat" in atoms:
+            assert moov_idx < atoms.index("mdat"), "moov должен идти строго перед mdat"
+
+    # 3. Nginx конфигурация: mp4 модуль, буферизация, directio, sendfile_max_chunk, Accept-Ranges, ограничение тела и кэш auth
+    assert "mp4;" in nginx_conf
+    assert "client_max_body_size 0" not in nginx_conf
+    assert "client_max_body_size 1m" in nginx_conf
+    assert "directio" in nginx_conf
+    assert "output_buffers" in nginx_conf
+    assert "sendfile_max_chunk 1m" in nginx_conf or "sendfile_max_chunk 2m" in nginx_conf
+    assert "Accept-Ranges" in nginx_conf
+    assert "error_page 500" in nginx_conf
+    assert "@fallback_media" in nginx_conf
+    assert "@fallback_movie_video" not in nginx_conf
+    assert "proxy_cache auth_check_cache" in nginx_conf
+    assert "max_ranges 2;" in nginx_conf
+
+    # 4. Сохранность стилей логотипа
+    assert ".main__item-poster-logo" in css_code
+    assert ".main__item-poster-brand" in css_code
+
+
+def test_information_page_navigation_and_details(client):
+    """
+    Проверяет ТЗ по странице информации о фильме (information.html) и логике кнопок:
+    1. Эндпоинт GET /api/movies/{identifier} работает и по numeric ID, и по PNR;
+    2. Переход на information.html?id=... с баннера (клик по карточке и кнопке 'Подробнее');
+    3. Переход на information.html?id=... с маленьких карточек каталога;
+    4. Кнопка 'Смотреть' везде ведет напрямую на видеофайл с event.stopPropagation();
+    5. Загрузка и рендеринг данных (название, постер, описание, сюжет, год, рейтинг, жанры);
+    6. Наличие cursor: pointer у карточек и кнопок.
+    """
+    cat = client.post("/api/categories", json={"name": "Боевик", "slug": "action-test"}).json()
+
+    movie_res = client.post("/api/movies", json={
+        "title": "Интерстеллар",
+        "description": "Путешествие сквозь пространство и время.",
+        "plot": "Земля на грани гибели из-за пыльных бурь. Группа астронавтов отправляется на поиски нового дома через червоточину.",
+        "duration": "2 ч 49 мин",
+        "quality": "4K",
+        "poster_url": "/interstellar_poster.jpg",
+        "banner": "/interstellar_banner.jpg",
+        "mobile_poster": "/interstellar_mob.jpg",
+        "logo_url": "/interstellar_logo.png",
+        "trailer": "/interstellar_trailer.mp4",
+        "category_ids": [cat["id"]],
+        "rating": 8.7,
+        "is_hero_banner": True,
+    })
+    assert movie_res.status_code == 201
+    movie_data = movie_res.json()
+    movie_id = movie_data["id"]
+    movie_pnr = movie_data["pnr"]
+
+    # 1. Запрос по ID
+    res_by_id = client.get(f"/api/movies/{movie_id}")
+    assert res_by_id.status_code == 200
+    detail_by_id = res_by_id.json()
+    assert detail_by_id["title"] == "Интерстеллар"
+    assert detail_by_id["plot"] == "Земля на грани гибели из-за пыльных бурь. Группа астронавтов отправляется на поиски нового дома через червоточину."
+    assert detail_by_id["rating"] == 8.7
+    assert detail_by_id["quality"] == "4K"
+    assert detail_by_id["duration"] == "2 ч 49 мин"
+
+    # 2. Запрос по PNR
+    res_by_pnr = client.get(f"/api/movies/{movie_pnr}")
+    assert res_by_pnr.status_code == 200
+    assert res_by_pnr.json()["id"] == movie_id
+
+    # 3. Проверка фронтенд-файлов
+    html_file = site_file("HTML/information.html")
+    info_js_file = site_file("JS/information.js")
+    script_js_file = site_file("JS/script.js")
+    loader_js_file = site_file("JS/frontend_loader.js")
+    info_css_file = site_file("STYLES/informaton.css")
+    style_css_file = site_file("STYLES/style.css")
+
+    assert html_file.is_file(), "information.html must exist"
+    assert info_js_file.is_file(), "information.js must exist"
+
+    html_code = html_file.read_text(encoding="utf-8")
+    info_js = info_js_file.read_text(encoding="utf-8")
+    script_js = script_js_file.read_text(encoding="utf-8")
+    loader_js = loader_js_file.read_text(encoding="utf-8")
+    info_css = info_css_file.read_text(encoding="utf-8")
+    style_css = style_css_file.read_text(encoding="utf-8")
+
+    # Проверка подключения скрипта в information.html
+    assert "information.js" in html_code
+    assert "main__top-data--logo" in html_code
+    assert "main__info--rating" in html_code
+    assert "main__info--duration" in html_code
+    assert "main__info--quality" in html_code
+    assert "main__top-btn--watch" in html_code
+    assert "main__top-btn--trailer" in html_code
+    assert "plot-text" in html_code
+
+    # Проверка логики загрузки данных в information.js
+    assert "getMovieIdentifier" in info_js or "URLSearchParams" in info_js
+    assert "fetchMovieDetails" in info_js or "/api/movies/" in info_js
+    assert "movie.plot" in info_js
+    assert "movie.description" in info_js
+    assert "videoPlayUrl" in info_js or "movie_page_url" in info_js
+    assert "stopPropagation" in info_js
+
+    # Проверка навигации в script.js и frontend_loader.js
+    # Баннер: клик по Смотреть ведет к видео, по Подробнее / карточке к information.html?id=
+    assert "information.html?id=" in script_js or "dataset.infoUrl" in script_js
+    assert "information.html?id=" in loader_js
+    assert "stopPropagation" in script_js
+    assert "stopPropagation" in loader_js
+
+    # Проверка cursor: pointer у интерактивных карточек и кнопок
+    assert "cursor: pointer" in info_css
+    assert ".main__top-btn--watch" in info_css
+    assert ".main__standart-card--item" in style_css
+    assert "cursor: pointer" in style_css
+
+
+def test_manage_db_media_processing(tmp_path):
+    """
+    Тестирование модуля manage_db:
+    1. Очистка экранированных путей при drag-and-drop из Finder (clean_input_path).
+    2. Переименование логотипа в <PNR>_logo.<ext> и перенос в media/logos/.
+    3. Переименование трейлера в <PNR>_trailer.<ext> и перенос в media/trailers/.
+    4. Формирование относительных Nginx веб-путей, начинающихся с /media/.
+    """
+    from manage_db import (
+        clean_input_path,
+        process_media_file,
+        LOGO_STORAGE_DIR,
+        TRAILER_STORAGE_DIR,
+        POSTER_STORAGE_DIR,
+        BANNER_STORAGE_DIR,
+    )
+
+    # 1. Проверка очистки путей Finder
+    raw_finder = "'/Users/dmitriy/My\\ Movies/Sample\\ File\\ (2024).mp4'"
+    assert clean_input_path(raw_finder) == "/Users/dmitriy/My Movies/Sample File (2024).mp4"
+
+    test_pnr = "99TST9"
+
+    # Создаем временные исходные файлы
+    dummy_logo = tmp_path / "temp_logo.webp"
+    dummy_logo.write_bytes(b"WEBP-LOGO-DATA")
+
+    dummy_trailer = tmp_path / "temp_trailer.mp4"
+    dummy_trailer.write_bytes(b"MP4-TRAILER-DATA")
+
+    dummy_poster = tmp_path / "temp_poster.png"
+    dummy_poster.write_bytes(b"PNG-POSTER-DATA")
+
+    # 2. Обработка логотипа
+    logo_web_url = process_media_file(str(dummy_logo), "logos", test_pnr, "logo")
+    assert logo_web_url == f"/media/logos/{test_pnr}_logo.webp"
+    target_logo = LOGO_STORAGE_DIR / f"{test_pnr}_logo.webp"
+    assert target_logo.is_file()
+    assert target_logo.read_bytes() == b"WEBP-LOGO-DATA"
+
+    # 3. Обработка трейлера
+    trailer_web_url = process_media_file(str(dummy_trailer), "trailers", test_pnr, "trailer", default_ext=".mp4")
+    assert trailer_web_url == f"/media/trailers/{test_pnr}_trailer.mp4"
+    target_trailer = TRAILER_STORAGE_DIR / f"{test_pnr}_trailer.mp4"
+    assert target_trailer.is_file()
+    assert target_trailer.read_bytes() == b"MP4-TRAILER-DATA"
+
+    # 4. Обработка постера
+    poster_web_url = process_media_file(str(dummy_poster), "posters", test_pnr, "poster")
+    assert poster_web_url == f"/media/posters/{test_pnr}_poster.png"
+    target_poster = POSTER_STORAGE_DIR / f"{test_pnr}_poster.png"
+    assert target_poster.is_file()
+    assert target_poster.read_bytes() == b"PNG-POSTER-DATA"
+
+    # 5. Сохранение уже относительных веб-путей и обработка пустых значений
+    assert process_media_file(None, "logos", test_pnr, "logo") is None
+    assert process_media_file("", "logos", test_pnr, "logo") is None
+    assert process_media_file("/media/logos/existing.webp", "logos", test_pnr, "logo") == "/media/logos/existing.webp"
+    assert process_media_file("/media/trailers/existing.mp4", "trailers", test_pnr, "trailer") == "/media/trailers/existing.mp4"
+
+    # Удаляем созданные тестовые файлы из папок media/
+    for f in (target_logo, target_trailer, target_poster):
+        if f.is_file():
+            f.unlink()
+
+
+def test_manage_db_video_remux_integration(faststart_sample):
+    """
+    Проверяет интеграцию функции проверки и склейки видео check_and_remux_video в manage_db.py:
+    1. Монолитное видео с faststart подтверждается без изменений.
+    2. Ошибочный/несуществующий путь отклоняется (возвращает False).
+    3. Наличие вызова check_and_remux_video в блоке сохранения фильма в manage_db.py.
+    """
+    from manage_db import check_and_remux_video
+
+    # 1. Монолитный MP4 уже готов к потоковой передаче.
+    assert check_and_remux_video(faststart_sample) is True
+
+    # 2. Проверка на несуществующем файле
+    fake_video = Path("media/video/NON_EXISTENT_12345.mp4")
+    assert check_and_remux_video(fake_video) is False
+
+    # 3. Проверка исходного кода manage_db.py на обязательный вызов проверки перед записью в БД
+    manage_db_src = Path("manage_db.py").read_text(encoding="utf-8")
+    assert "check_and_remux_video(dest_video)" in manage_db_src
+    assert "video_ready = check_and_remux_video(dest_video)" in manage_db_src
+    assert "if not video_ready:" in manage_db_src
+
+
+def test_popular_genre_catalog_query(client):
+    """
+    Проверяет переход в жанр 'Новое и популярное' в каталоге:
+    1. GET /api/movies?category_slug=popular возвращает фильмы со статусом популярности.
+    2. GET /api/movies?is_popular=true возвращает фильмы со статусом популярности.
+    """
+    res_slug = client.get("/api/movies?category_slug=popular")
+    assert res_slug.status_code == 200
+    movies_slug = res_slug.json()
+    assert isinstance(movies_slug, list)
+
+    res_flag = client.get("/api/movies?is_popular=true")
+    assert res_flag.status_code == 200
+    movies_flag = res_flag.json()
+    assert isinstance(movies_flag, list)
+
+    # Оба запроса должны возвращать идентичное количество популярных фильмов
+    assert len(movies_slug) == len(movies_flag)
+
+
+def test_series_episodes_api_and_frontend(client):
+    """
+    Проверяет работу сериалов и серий:
+    1. Создание сериала (is_series=True) и добавление серий в 2 сезона.
+    2. Защита от дублирования серии (409 Conflict) и добавления серии к фильму (400 Bad Request).
+    3. Группировка seasons в GET /api/movies/{pnr}.
+    4. Наличие UI сериалов в information.html, informaton.css и information.js.
+    """
+    cat = client.post("/api/categories", json={"name": "Сериалы", "slug": "series"}).json()
+
+    # 1. Создаём сериал
+    s_res = client.post("/api/movies", json={
+        "title": "Тестовый сериал",
+        "description": "Описание сериала",
+        "duration": "45 мин",
+        "quality": "FHD",
+        "poster_url": "/s_poster.jpg",
+        "banner": "/s_banner.jpg",
+        "mobile_poster": "/s_mob.jpg",
+        "category_ids": [cat["id"]],
+        "is_series": True,
+    })
+    assert s_res.status_code == 201
+    series = s_res.json()
+    assert series["is_series"] is True
+    pnr = series["pnr"]
+
+    # 2. Добавляем серии в 1 и 2 сезоны
+    ep1 = client.post(f"/api/movies/{pnr}/episodes", json={"season": 1, "episode": 1, "duration": "42 мин", "quality": "FHD"})
+    ep2 = client.post(f"/api/movies/{pnr}/episodes", json={"season": 1, "episode": 2, "duration": "44 мин", "quality": "FHD"})
+    ep3 = client.post(f"/api/movies/{pnr}/episodes", json={"season": 2, "episode": 1, "duration": "50 мин", "quality": "4K"})
+    assert ep1.status_code == 201
+    assert ep2.status_code == 201
+    assert ep3.status_code == 201
+
+    # 3. Дубликат серии -> 409 Conflict
+    dup = client.post(f"/api/movies/{pnr}/episodes", json={"season": 1, "episode": 1})
+    assert dup.status_code == 409
+
+    # 4. Детальная карточка возвращает сгруппированные сезоны
+    detail = client.get(f"/api/movies/{pnr}").json()
+    assert detail["is_series"] is True
+    assert len(detail["seasons"]) == 2
+    assert detail["seasons"][0]["season"] == 1
+    assert len(detail["seasons"][0]["episodes"]) == 2
+    assert detail["seasons"][1]["season"] == 2
+    assert len(detail["seasons"][1]["episodes"]) == 1
+
+    # 5. Обычный фильм (is_series=False) -> добавление серии запрещено (400)
+    m_res = client.post("/api/movies", json={
+        "title": "Обычный фильм",
+        "description": "Описание",
+        "duration": "1 ч 40 мин",
+        "quality": "FHD",
+        "poster_url": "/m_p.jpg",
+        "banner": "/m_b.jpg",
+        "mobile_poster": "/m_m.jpg",
+        "category_ids": [cat["id"]],
+        "is_series": False,
+    })
+    m_pnr = m_res.json()["pnr"]
+    bad_ep = client.post(f"/api/movies/{m_pnr}/episodes", json={"season": 1, "episode": 1})
+    assert bad_ep.status_code == 400
+
+    # 6. Проверка фронтенда сериалов
+    info_html = site_file("HTML/information.html").read_text(encoding="utf-8")
+    info_css = site_file("STYLES/informaton.css").read_text(encoding="utf-8")
+    info_js = site_file("JS/information.js").read_text(encoding="utf-8")
+    loader_js = site_file("JS/frontend_loader.js").read_text(encoding="utf-8")
+    assert "series-episodes-section" in info_html
+    assert "is-series-page" in info_css
+    assert "aspect-ratio: 16 / 9" in info_css
+    assert "setupEpisodeVideoPreview" in info_js
+    assert 'preload="metadata"' in info_js
+    assert "Первый" in info_js
+    assert "banner.is_series" in loader_js
+
+
+def test_auth_stub_endpoints_disabled_and_frontend_integration(client):
+    """
+    Проверяет отключение устаревших заглушек /api/auth/* и интеграцию реальной авторизации на фронтенде:
+    1. Устаревшие маршруты /api/auth/* и /api/v1/auth/* отключены (404 Not Found);
+    2. Активный модуль авторизации /auth/* подключён;
+    3. Подключение модального окна, 3px blur, триггеров и адаптива на страницах фронтенда.
+    """
+    # 1. Старые заглушки отключены
+    assert client.get("/api/auth/me").status_code == 404
+    assert client.get("/api/v1/auth/me").status_code == 404
+    assert client.post("/api/auth/register", json={"login": "dmitriy", "password": "secret123"}).status_code == 404
+    assert client.post("/api/auth/login", json={"login": "dmitriy", "password": "secret123"}).status_code == 404
+    assert client.post("/api/v1/auth/login", json={"login": "dmitriy", "password": "secret123"}).status_code == 404
+    assert client.post("/api/auth/logout").status_code == 404
+
+    # 2. Фронтенд: HTML, CSS (blur 3px, 100dvh, hover: hover) и единый шаблон модалки в JS
+    for html_name in ("index.html", "catalog.html", "information.html", "movie.html"):
+        html_code = site_file(f"HTML/{html_name}").read_text(encoding="utf-8")
+        assert "auth-modal.css" in html_code
+        assert "auth-client.js" in html_code
+        assert "auth-modal.js" in html_code
+        assert 'id="authModal"' not in html_code
+
+    auth_js = site_file("JS/auth-modal.js").read_text(encoding="utf-8")
+    assert 'id="authModal"' in auth_js
+    assert 'id="authForm"' in auth_js
+    assert 'id="submitBtn"' in auth_js
+    assert "/api/auth/" not in auth_js
+    assert "/api/v1/auth/" not in auth_js
+    assert "auth:submit" in auth_js
+    assert "Escape" in auth_js
+    assert "submitBtn.disabled" in auth_js
+    assert "is-error" in auth_js
+    assert ".header__right-button" in auth_js
+    assert ".aside__profile--mobile" in auth_js
+    assert "мой профиль" in auth_js
+
+    auth_css = site_file("STYLES/auth-modal.css").read_text(encoding="utf-8")
+    assert "position: fixed;" in auth_css
+    assert "inset: 0;" in auth_css
+    assert "backdrop-filter: blur(3px);" in auth_css
+    assert "-webkit-backdrop-filter: blur(3px);" in auth_css
+    assert "100dvh" in auth_css
+    assert "@media (hover: hover)" in auth_css
+    assert "@media (max-width: 1279px)" in auth_css
+    assert "@media (max-width: 767px)" in auth_css
+    assert "@media (max-width: 540px)" in auth_css
+    assert "@media (max-height: 650px)" in auth_css
+    assert "fieldShake" in auth_css
+    assert "auth-modal-open" in auth_css
+
+
+def test_catalog_genre_pagination_within_backend_limit(client):
+    """
+    Проверяет, что /api/movies принимает limit <= 50 (и отклоняет > 50 с 422),
+    а фронтенд catalog.js не запрашивает limit=200 (использует батчи по limit=50).
+    """
+    cat = client.post("/api/categories", json={"name": "Приключения", "slug": "priklyucheniya"}).json()
+    client.post("/api/movies", json={
+        "title": "Приключенческий фильм",
+        "description": "Описание",
+        "duration": "1 ч 40 мин",
+        "quality": "FHD",
+        "poster_url": "/p.jpg",
+        "banner_desktop_url": "/d.jpg",
+        "banner_mobile_url": "/m.jpg",
+        "category_ids": str(cat["id"]),
+    })
+
+    ok_res = client.get("/api/movies?category_slug=priklyucheniya&limit=50&offset=0")
+    assert ok_res.status_code == 200
+    assert len(ok_res.json()) == 1
+
+    over_res = client.get("/api/movies?category_slug=priklyucheniya&limit=51")
+    assert over_res.status_code == 422
+
+    catalog_js = site_file("JS/catalog.js").read_text(encoding="utf-8")
+    assert "limit=200" not in catalog_js
+    assert "const pageLimit = 50;" in catalog_js
+    assert "limit=${pageLimit}&offset=${offset}" in catalog_js

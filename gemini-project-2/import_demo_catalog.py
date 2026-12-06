@@ -1,29 +1,30 @@
-"""One-time, repeatable import of the original Android demo catalogue."""
+"""Импорт демонстрационных роликов в общий каталог с исходными PNR."""
+
+import argparse
 import json
-import sqlite3
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-SOURCE = Path(r"C:\BochkinoVideoServer\catalog.json")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-with SOURCE.open(encoding="utf-8") as stream:
-    demos = json.load(stream)
+from sqlalchemy import select
 
-with sqlite3.connect(ROOT / "data" / "cinema.db") as db:
-    columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
-    for name, kind in (("year", "INTEGER"), ("genre", "VARCHAR(255)"),
-                       ("creator", "VARCHAR(255)"), ("license", "VARCHAR(255)"),
-                       ("source_url", "VARCHAR(500)")):
-        if name not in columns:
-            db.execute(f"ALTER TABLE movies ADD COLUMN {name} {kind}")
-    for demo, pnr in zip(demos, ("RVR001", "RVR002")):
-        db.execute("""INSERT INTO movies
-            (pnr, title, description, duration, quality, poster_url, banner, mobile_poster,
-             movie_page_url, is_hero_banner, is_new_and_popular, is_new_popular, is_popular,
-             is_new, category_ids, rating, year, genre, creator, license, source_url)
-            SELECT ?, ?, ?, ?, ?, ?, '', '', ?, 0, 0, 0, 0, 0, '', ?, ?, ?, ?, ?, ?
-            WHERE NOT EXISTS (SELECT 1 FROM movies WHERE pnr = ?)""",
-            (pnr, demo['title'], demo['description'], demo['duration'], 'SD',
-             '/media/posters/' + demo['posterUrl'] + '.jpg',
-             '/media/video/' + demo['videoUrl'] + '.webm', demo['rating'], demo['year'],
-             demo['genre'], demo['creator'], demo['license'], demo['sourceUrl'], pnr))
+from backend.database import SessionLocal, init_db
+from backend.models import Movie
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, nargs="?", default=Path(r"C:\BochkinoVideoServer\catalog.json"))
+    demos = json.loads(parser.parse_args().source.read_text(encoding="utf-8"))
+    init_db()
+    with SessionLocal.begin() as db:
+        for demo, pnr in zip(demos, ("RVR001", "RVR002")):
+            if db.scalar(select(Movie.id).where(Movie.pnr == pnr)) is not None:
+                continue
+            poster = f"/media/posters/{demo['posterUrl']}.jpg"
+            db.add(Movie(
+                pnr=pnr, title=demo["title"], description=demo["description"], duration=demo["duration"],
+                quality="SD", poster_url=poster, banner="", mobile_poster=poster, year=demo["year"],
+                rating=demo["rating"], movie_page_url=f"/movie/video/{demo['videoUrl']}.webm",
+            ))

@@ -22,8 +22,15 @@ data class Film(
     val videoUrl: String,
     val creator: String,
     val license: String,
-    val sourceUrl: String
+    val sourceUrl: String,
+    val pnr: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null
 ) : Serializable {
+    val downloadKey: String
+        get() = if (season != null && episode != null) "${pnr ?: id}:$season:$episode" else (pnr ?: id.toString())
+
     fun posterResource(context: Context): Int = if (posterUrl.startsWith("http")) 0 else
         context.resources.getIdentifier(posterUrl, "drawable", context.packageName)
 
@@ -31,36 +38,19 @@ data class Film(
         context.resources.getIdentifier(videoUrl, "raw", context.packageName)
 }
 
-internal data class Episode(val film: Film, val season: Int?, val number: Int?) {
-    val label: String get() = if (season != null && number != null) "Сезон $season, серия $number" else film.title
+internal data class Episode(val film: Film) {
+    val label: String get() {
+        val season = film.season ?: return film.title
+        val episode = film.episode ?: return film.title
+        val number = "Сезон $season, серия $episode"
+        return film.episodeTitle?.takeIf { it.isNotBlank() }?.let { "$number · $it" } ?: number
+    }
 }
 
 internal data class Series(val title: String, val episodes: List<Episode>)
 
-private val episodeTitle = Regex("""^(.+?)\s*[-–—]\s*сезон\s+(\d+)\s*,\s*серия\s+(\d+)\s*$""", RegexOption.IGNORE_CASE)
-private val episodeFile = Regex("""/([^/?#]+)_s(\d+)e(\d+)\.[^/?#]+(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
-
-internal fun groupSeries(films: List<Film>): List<Series> {
-    val groups = linkedMapOf<String, MutableList<Episode>>()
-    val titles = mutableMapOf<String, String>()
-    for (film in films) {
-        val titleMatch = episodeTitle.matchEntire(film.title)
-        val fileMatch = episodeFile.find(film.videoUrl)
-        val title = titleMatch?.groupValues?.get(1)?.trim() ?: film.title
-        val key = when {
-            fileMatch != null -> "file:" + fileMatch.groupValues[1].lowercase()
-            titleMatch != null -> "title:" + title.lowercase()
-            else -> "record:" + film.id
-        }
-        val numbers = titleMatch ?: fileMatch
-        titles.putIfAbsent(key, title)
-        groups.getOrPut(key) { mutableListOf() }.add(Episode(
-            film, numbers?.groupValues?.get(2)?.toIntOrNull(), numbers?.groupValues?.get(3)?.toIntOrNull()
-        ))
-    }
-    return groups.map { (key, episodes) ->
-        Series(titles.getValue(key), episodes.sortedWith(compareBy({ it.season }, { it.number }, { it.film.id })))
-    }
+internal fun groupSeries(films: List<Film>): List<Series> = films.groupBy { it.id }.values.map { episodes ->
+    Series(episodes.first().title, episodes.sortedWith(compareBy({ it.season }, { it.episode })).map(::Episode))
 }
 
 internal data class FilmDto(
@@ -75,9 +65,14 @@ internal data class FilmDto(
     val videoUrl: String,
     val creator: String,
     val license: String,
-    val sourceUrl: String
+    val sourceUrl: String,
+    val pnr: String?,
+    val season: Int?,
+    val episode: Int?,
+    val episodeTitle: String?
 ) {
-    fun toFilm() = Film(id, title, description, year, genre, duration, rating, posterUrl, videoUrl, creator, license, sourceUrl)
+    fun toFilm() = Film(id, title, description, year, genre, duration, rating, posterUrl, videoUrl, creator, license,
+        sourceUrl, pnr, season, episode, episodeTitle)
 }
 
 internal enum class CatalogueSection(val apiValue: String, val title: String, val menuId: Int) {
@@ -87,7 +82,8 @@ internal enum class CatalogueSection(val apiValue: String, val title: String, va
 
 internal interface BochkinoApi {
     @GET("films") fun getFilms(@Query("section") section: String): Call<List<FilmDto>>
-    @GET("films/{id}") fun getFilm(@Path("id") id: Int): Call<FilmDto>
+    @GET("films/{id}") fun getFilm(@Path("id") id: Int, @Query("season") season: Int?,
+                                    @Query("episode") episode: Int?): Call<FilmDto>
 }
 
 internal object FilmRepository {
@@ -120,9 +116,9 @@ internal object FilmRepository {
         }
     }
 
-    fun loadFilm(context: Context, id: Int, fallback: Film, callback: (Film) -> Unit): Call<FilmDto>? {
+    fun loadFilm(context: Context, fallback: Film, callback: (Film) -> Unit): Call<FilmDto>? {
         val service = Accounts.get(context).catalogueApi ?: return null
-        return service.getFilm(id).also { call ->
+        return service.getFilm(fallback.id, fallback.season, fallback.episode).also { call ->
             call.enqueue(object : Callback<FilmDto> {
                 override fun onResponse(call: Call<FilmDto>, response: Response<FilmDto>) {
                     callback(if (response.isSuccessful) response.body()?.toFilm() ?: fallback else fallback)

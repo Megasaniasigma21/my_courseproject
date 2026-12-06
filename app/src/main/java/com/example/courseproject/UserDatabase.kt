@@ -13,23 +13,22 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
 
-data class User(val id: Long, val name: String, val email: String)
-internal data class Credentials(val email: String, val password: String)
-internal data class NewAccount(val name: String, val email: String, val password: String)
-internal data class LoginResult(val user: User)
+data class User(val id: String, val name: String, val role: String)
+internal data class Credentials(val username: String, val password: String)
 
 internal interface AccountApi {
-    @POST("auth/login") fun login(@Body data: Credentials): Call<LoginResult>
-    @POST("auth/register") fun register(@Body data: NewAccount): Call<Map<String, String>>
-    @GET("auth/me") fun me(): Call<User>
-    @POST("auth/refresh") fun refresh(): Call<Void>
-    @POST("auth/logout") fun logout(): Call<Void>
+    @POST("/auth/login") fun login(@Body data: Credentials): Call<Void>
+    @POST("/auth/registration") fun register(@Body data: Credentials): Call<Void>
+    @GET("mobile/profile") fun me(): Call<User>
+    @POST("/auth/refresh") fun refresh(): Call<Void>
+    @POST("/auth/logout") fun logout(): Call<Void>
 }
 
 internal class Accounts private constructor(context: Context) {
     private val baseUrl = (BuildConfig.BOCHKINO_API_BASE_URL.trim().trimEnd('/') + "/").toHttpUrlOrNull()
     private val cookies by lazy { SessionCookies(context, requireNotNull(baseUrl) { "Адрес сервера не настроен." }) }
     private val authLock = Any()
+    private val profilePreferences = context.getSharedPreferences("bochkino_offline_profile", Context.MODE_PRIVATE)
     @Volatile private var sessionVersion = 0L
     @Volatile var user: User? = null
         private set
@@ -45,17 +44,20 @@ internal class Accounts private constructor(context: Context) {
     private val profileApi by lazy { authenticatedApi.create(AccountApi::class.java) }
     val catalogueApi: BochkinoApi? by lazy { baseUrl?.let { authenticatedApi.create(BochkinoApi::class.java) } }
 
-    fun login(email: String, password: String) = synchronized(authLock) {
-        val response = authApi.login(Credentials(email, password)).execute()
+    fun login(username: String, password: String) = synchronized(authLock) {
+        val response = authApi.login(Credentials(username, password)).execute()
         check(response.isSuccessful) { message(response) }
-        val account = response.body()?.user ?: error("Сервер вернул пустой профиль")
         check(cookies.hasRefresh()) { "Сервер не установил cookie сессии" }
+        val profile = authApi.me().execute()
+        check(profile.isSuccessful) { message(profile) }
+        val account = profile.body() ?: error("Сервер вернул пустой профиль")
         sessionVersion++
         user = account
+        saveOfflineProfile(account)
     }
 
-    fun register(name: String, email: String, password: String) {
-        val response = authApi.register(NewAccount(name, email, password)).execute()
+    fun register(username: String, password: String) {
+        val response = authApi.register(Credentials(username, password)).execute()
         check(response.isSuccessful) { message(response) }
     }
 
@@ -69,9 +71,36 @@ internal class Accounts private constructor(context: Context) {
             throw IllegalStateException(error)
         }
         return synchronized(authLock) {
-            if (version == sessionVersion) user = response.body() ?: error("Сервер вернул пустой профиль")
+            if (version == sessionVersion) {
+                user = response.body() ?: error("Сервер вернул пустой профиль")
+                saveOfflineProfile(requireNotNull(user))
+            }
             user
         }
+    }
+
+    fun restoreOffline(): User? = synchronized(authLock) {
+        if (baseUrl == null || !cookies.hasSession()) return null
+        val json = profilePreferences.getString(baseUrl.toString(), null) ?: return null
+        val saved = runCatching { com.google.gson.Gson().fromJson(json, User::class.java) }.getOrNull()
+        user = saved
+        saved
+    }
+
+    private fun saveOfflineProfile(account: User) {
+        profilePreferences.edit().putString(requireNotNull(baseUrl).toString(), com.google.gson.Gson().toJson(account)).apply()
+    }
+
+    fun mediaCookie(url: okhttp3.HttpUrl, ownerId: String? = null): String? {
+        val server = baseUrl ?: return null
+        if (url.scheme != server.scheme || url.host != server.host || url.port != server.port) return null
+        val activeUser = user ?: restore() ?: throw java.io.IOException("Необходимо войти в аккаунт")
+        if (ownerId != null && activeUser.id != ownerId) throw java.io.IOException("Загрузка другого пользователя")
+        val response = profileApi.me().execute()
+        if (!response.isSuccessful) throw java.io.IOException("Не удалось проверить сессию")
+        if (response.body()?.id != activeUser.id) throw java.io.IOException("Сессия пользователя изменилась")
+        return cookies.accessToken()?.let { "${SessionCookies.ACCESS}=$it" }
+            ?: throw java.io.IOException("Сессия истекла")
     }
 
     fun logout() = synchronized(authLock) {
@@ -124,6 +153,7 @@ internal class Accounts private constructor(context: Context) {
 
     private fun clearSession() {
         cookies.clear()
+        baseUrl?.let { profilePreferences.edit().remove(it.toString()).apply() }
         user = null
         sessionVersion++
     }
@@ -134,7 +164,13 @@ internal class Accounts private constructor(context: Context) {
 
     private fun message(response: Response<*>): String {
         val body = response.errorBody()?.use { it.string() }
-        return runCatching { JSONObject(body.orEmpty()).optString("detail") }.getOrNull()
+        return runCatching {
+            when (val detail = JSONObject(body.orEmpty()).opt("detail")) {
+                is JSONObject -> detail.optString("message")
+                is String -> detail
+                else -> null
+            }
+        }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: "Ошибка запроса к серверу"
     }
 

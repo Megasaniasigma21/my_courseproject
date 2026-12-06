@@ -2,7 +2,6 @@ package com.example.courseproject
 
 import android.content.Intent
 import android.os.Bundle
-import android.util.Patterns
 import android.view.Gravity
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -13,8 +12,7 @@ import java.util.concurrent.Executors
 
 class RegistrationActivity : AppCompatActivity() {
     private val registerExecutor = Executors.newSingleThreadExecutor()
-    private lateinit var nameInput: EditText
-    private lateinit var emailInput: EditText
+    private lateinit var usernameInput: EditText
     private lateinit var passwordInput: EditText
     private lateinit var registerButton: com.google.android.material.button.MaterialButton
 
@@ -37,19 +35,13 @@ class RegistrationActivity : AppCompatActivity() {
         })
         content.addView(label("Твой билет в мир коротких историй", 14f, BochkinoColors.muted))
 
-        nameInput = inputField("Имя", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME).apply {
+        usernameInput = inputField("Логин", android.text.InputType.TYPE_CLASS_TEXT).apply {
             setSingleLine()
             isSaveEnabled = false
-            contentDescription = "Имя"
+            contentDescription = "Логин"
         }
-        content.addView(nameInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(30) })
-        emailInput = inputField("Электронная почта", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply {
-            setSingleLine()
-            isSaveEnabled = false
-            contentDescription = "Электронная почта"
-        }
-        content.addView(emailInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12) })
-        passwordInput = inputField("Пароль (не менее 6 символов)", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
+        content.addView(usernameInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(30) })
+        passwordInput = inputField("Пароль (от 8 символов)", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
             setSingleLine()
             isSaveEnabled = false
             contentDescription = "Пароль"
@@ -67,19 +59,18 @@ class RegistrationActivity : AppCompatActivity() {
     }
 
     private fun register() {
-        val name = nameInput.text.toString().trim()
-        val email = emailInput.text.toString().trim().lowercase()
+        val username = java.text.Normalizer.normalize(usernameInput.text.toString().trim(), java.text.Normalizer.Form.NFKC)
         val password = passwordInput.text.toString()
         when {
-            name.isBlank() || email.isBlank() || password.isBlank() -> return showMessage("Заполни все поля.")
-            !Patterns.EMAIL_ADDRESS.matcher(email).matches() -> return showMessage("Проверь формат электронной почты.")
-            password.length < 6 -> return showMessage("Пароль должен содержать не менее 6 символов.")
+            username.isBlank() || password.isEmpty() -> return showMessage("Заполни все поля.")
+            username.codePointCount(0, username.length) !in 3..32 -> return showMessage("Логин должен содержать от 3 до 32 символов.")
+            password.codePointCount(0, password.length) !in 8..128 -> return showMessage("Пароль должен содержать от 8 до 128 символов.")
         }
 
         registerButton.isEnabled = false
         registerButton.text = "Создаём аккаунт…"
         registerExecutor.execute {
-            val result = runCatching { Accounts.get(this).register(name, email, password) }
+            val result = runCatching { Accounts.get(this).register(username, password) }
             runOnUiThread {
                 registerButton.isEnabled = true
                 registerButton.text = "Зарегистрироваться"

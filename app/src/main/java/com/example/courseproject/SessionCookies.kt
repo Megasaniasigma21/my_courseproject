@@ -101,11 +101,11 @@ internal class SessionCookies(context: Context, private val server: HttpUrl) : C
             }
     }
 
-    private companion object {
-        const val ACCESS = "bochkino_access"
-        const val REFRESH = "bochkino_refresh"
-        const val KEY_ALIAS = "bochkino_auth_cookies"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val IV_SIZE = 12
+    companion object {
+        const val ACCESS = "access_token"
+        private const val REFRESH = "refresh_token"
+        private const val KEY_ALIAS = "bochkino_auth_cookies"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val IV_SIZE = 12
     }
 }

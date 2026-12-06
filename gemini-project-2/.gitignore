@@ -1,6 +1,9 @@
 data/profile.key
 data/*.db*
 data/*.log
+data/shared/
+.env
+.venv/
 __pycache__/
 .pytest_cache/
 integration-staging/python/

@@ -1,11 +1,11 @@
-"""SQLite: каталог, зашифрованные профили и серверные сессии."""
 
 import sys
 import logging
 from pathlib import Path
 from typing import Generator
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker, Session
+from db.migrate_duration_sec import parse_duration_to_sec
 
 BASE_DIR_PATH = Path(__file__).resolve().parent.parent
 if str(BASE_DIR_PATH) not in sys.path:
@@ -13,41 +13,51 @@ if str(BASE_DIR_PATH) not in sys.path:
 
 try:
     from .config import settings
-    from .models import Base, Category, Movie
+    from .models import Base, Category, Movie, Episode
     from .utils.category_parser import parse_category_ids
     from .utils.video_meta import normalize_duration_str, normalize_quality_str
 except ImportError:
     from backend.config import settings
-    from backend.models import Base, Category, Movie
+    from backend.models import Base, Category, Movie, Episode
     from backend.utils.category_parser import parse_category_ids
     from backend.utils.video_meta import normalize_duration_str, normalize_quality_str
 
 logger = logging.getLogger("bochflix.database")
 
 # Настройка движка SQLite
-engine = create_engine(
-    settings.DATABASE_URL,
-    connect_args={"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {},
-    echo=False,
-)
+_is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+_is_memory_sqlite = _is_sqlite and ":memory:" in settings.DATABASE_URL
+_engine_kwargs = {"echo": False}
+if _is_sqlite:
+    _engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 3.0}
+    if not _is_memory_sqlite:
+        _engine_kwargs.update({"pool_size": 10, "max_overflow": 20, "pool_timeout": 5})
+
+engine = create_engine(settings.DATABASE_URL, **_engine_kwargs)
+
+if _is_sqlite:
+    @event.listens_for(engine, "connect")
+    def _configure_sqlite_pragma(dbapi_conn, connection_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON;")
+        cursor.execute("PRAGMA busy_timeout = 3000;")
+        if not _is_memory_sqlite:
+            cursor.execute("PRAGMA journal_mode = WAL;")
+            cursor.execute("PRAGMA synchronous = NORMAL;")
+        cursor.execute("PRAGMA temp_store = MEMORY;")
+        cursor.close()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # Базовые категории каталога (без 'Новое и популярное', т.к. это отдельный флаг is_new_and_popular)
 DEFAULT_CATEGORIES = [
-    {"id": 1, "name": "Фильмы", "slug": "movies", "icon_path": None},
-    {"id": 2, "name": "Сериалы", "slug": "series", "icon_path": None},
-    {"id": 3, "name": "Мультфильмы", "slug": "cartoons", "icon_path": None},
-    {"id": 4, "name": "Боевики", "slug": "action", "icon_path": None},
-    {"id": 5, "name": "Фантастика", "slug": "sci-fi", "icon_path": None},
-    {"id": 6, "name": "Драмы", "slug": "drama", "icon_path": None},
-    {"id": 7, "name": "Груз 200", "slug": "comedy", "icon_path": None},
+    {"id": 0, "name": "Bochflix", "slug": "error_category", "icon_path": None},
 ]
 
 
 def run_migrations() -> None:
     """
-    Миграция схемы каталога; таблицы пользователей и сессий создаются из моделей:
+    Миграция схемы SQLite строго под 2 таблицы:
     1. Удаляет промежуточную таблицу movie_categories, если она была создана ранее.
     2. Создает/обновляет таблицы movies и categories.
     3. Добавляет целевые колонки в movies: banner, mobile_poster, trailer, is_new_and_popular, category_ids.
@@ -55,23 +65,19 @@ def run_migrations() -> None:
     5. Нормализует категории без дубликатов.
     """
     with engine.connect() as conn:
-        # Обратная совместимость со старой схемой каталога
+        if inspect(conn).has_table("auth_sessions"):
+            raise RuntimeError("Выбран старый файл Android. Перенесите каталог через migrate_schema.py --import-legacy.")
+        # 1. СТРОГО 2 таблицы: удаляем промежуточную M2M таблицу
         conn.execute(text("DROP TABLE IF EXISTS movie_categories"))
         conn.commit()
 
-    # Создаём все таблицы моделей, если их ещё нет
+    # 2. Создаем таблицы models (movies, categories), если их еще нет
     Base.metadata.create_all(bind=engine)
 
     inspector = inspect(engine)
     existing_tables = inspector.get_table_names()
 
     with engine.connect() as conn:
-        session_cols = {column["name"] for column in inspector.get_columns("auth_sessions")}
-        if "session_id" not in session_cols:
-            conn.execute(text("ALTER TABLE auth_sessions ADD COLUMN session_id VARCHAR(64)"))
-        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_auth_sessions_session_id ON auth_sessions (session_id)"))
-        conn.commit()
-
         # 3. Обновляем таблицу categories
         if "categories" in existing_tables:
             cat_cols = [col["name"] for col in inspector.get_columns("categories")]
@@ -90,14 +96,21 @@ def run_migrations() -> None:
         if "movies" in existing_tables:
             mov_cols = [col["name"] for col in inspector.get_columns("movies")]
 
-            for name, column_type in (("year", "INTEGER"), ("genre", "VARCHAR(255)"),
-                                      ("creator", "VARCHAR(255)"), ("license", "VARCHAR(255)"),
-                                      ("source_url", "VARCHAR(500)")):
-                if name not in mov_cols:
-                    conn.execute(text(f"ALTER TABLE movies ADD COLUMN {name} {column_type}"))
-            conn.commit()
-
             # Целевые колонки
+            if "plot" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN plot TEXT DEFAULT NULL"))
+                conn.commit()
+            if "duration_sec" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN duration_sec INTEGER"))
+                for movie_id, duration in conn.execute(text("SELECT id, duration FROM movies")).all():
+                    seconds = parse_duration_to_sec(duration)
+                    if seconds is not None:
+                        conn.execute(text("UPDATE movies SET duration_sec = :seconds WHERE id = :id"),
+                                     {"seconds": seconds, "id": movie_id})
+                conn.commit()
+            if "category_tag" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN category_tag VARCHAR(50) NOT NULL DEFAULT 'none'"))
+                conn.commit()
             if "banner" not in mov_cols:
                 conn.execute(text("ALTER TABLE movies ADD COLUMN banner VARCHAR(500)"))
                 conn.commit()
@@ -106,9 +119,6 @@ def run_migrations() -> None:
                 conn.commit()
             if "trailer" not in mov_cols:
                 conn.execute(text("ALTER TABLE movies ADD COLUMN trailer VARCHAR(500)"))
-                conn.commit()
-            if "is_new_and_popular" not in mov_cols:
-                conn.execute(text("ALTER TABLE movies ADD COLUMN is_new_and_popular BOOLEAN NOT NULL DEFAULT 0"))
                 conn.commit()
             if "category_ids" not in mov_cols:
                 conn.execute(text("ALTER TABLE movies ADD COLUMN category_ids VARCHAR(255)"))
@@ -124,15 +134,53 @@ def run_migrations() -> None:
             if "trailer_url" not in mov_cols:
                 conn.execute(text("ALTER TABLE movies ADD COLUMN trailer_url VARCHAR(500)"))
                 conn.commit()
-            if "is_new_popular" not in mov_cols:
-                conn.execute(text("ALTER TABLE movies ADD COLUMN is_new_popular BOOLEAN NOT NULL DEFAULT 0"))
-                conn.commit()
             if "is_hero_banner" not in mov_cols:
                 conn.execute(text("ALTER TABLE movies ADD COLUMN is_hero_banner BOOLEAN NOT NULL DEFAULT 0"))
                 conn.commit()
-            if "is_new" not in mov_cols:
-                conn.execute(text("ALTER TABLE movies ADD COLUMN is_new BOOLEAN NOT NULL DEFAULT 0"))
+            if "is_series" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN is_series BOOLEAN NOT NULL DEFAULT 0"))
                 conn.commit()
+            if "imdb_id" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN imdb_id VARCHAR(20) DEFAULT NULL"))
+                conn.commit()
+            if "year" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN year INTEGER DEFAULT NULL"))
+                conn.commit()
+            if "rating_updated_at" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN rating_updated_at VARCHAR(64) DEFAULT NULL"))
+                conn.commit()
+            if "rating_manual" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN rating_manual BOOLEAN NOT NULL DEFAULT 0"))
+                conn.commit()
+            if "rating_last_error" not in mov_cols:
+                conn.execute(text("ALTER TABLE movies ADD COLUMN rating_last_error VARCHAR(500) DEFAULT NULL"))
+                conn.commit()
+
+            # Миграция данных из старых колонок популярности в единую колонку category_tag
+            has_pop = any(col in mov_cols for col in ("is_new_and_popular", "is_new_popular", "is_popular"))
+            has_new = "is_new" in mov_cols
+            if has_pop or has_new:
+                pop_cond = " OR ".join([f"{col} = 1" for col in ("is_new_and_popular", "is_new_popular", "is_popular") if col in mov_cols]) or "0"
+                new_cond = "is_new = 1" if has_new else "0"
+                conn.execute(text(f"""
+                    UPDATE movies SET category_tag = CASE
+                        WHEN ({pop_cond}) AND ({new_cond}) THEN 'new_popular'
+                        WHEN ({pop_cond}) THEN 'new_popular'
+                        WHEN ({new_cond}) THEN 'new'
+                        ELSE 'none'
+                    END
+                    WHERE category_tag IS NULL OR category_tag = '' OR category_tag = 'none'
+                """))
+                conn.commit()
+
+            # Безопасное удаление устаревших колонок
+            for old_col in ("is_new_and_popular", "is_new_popular", "is_popular", "is_new"):
+                if old_col in mov_cols:
+                    try:
+                        conn.execute(text(f"ALTER TABLE movies DROP COLUMN {old_col}"))
+                        conn.commit()
+                    except Exception:
+                        pass
 
             # Синхронизация данных в обе стороны
             conn.execute(text("""
@@ -144,13 +192,15 @@ def run_migrations() -> None:
                     trailer = COALESCE(trailer, trailer_url),
                     trailer_url = COALESCE(trailer_url, trailer)
             """))
+            conn.commit()
 
-            # Синхронизация флагов популярности
-            conn.execute(text("""
-                UPDATE movies SET
-                    is_new_and_popular = CASE WHEN is_new_and_popular = 1 OR is_new_popular = 1 OR is_popular = 1 THEN 1 ELSE 0 END,
-                    is_new_popular = CASE WHEN is_new_and_popular = 1 OR is_new_popular = 1 OR is_popular = 1 THEN 1 ELSE 0 END
-            """))
+            # Индексы под используемые фильтры и сортировки
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_movies_category_tag ON movies (category_tag)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_movies_is_hero_banner ON movies (is_hero_banner)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_movies_pnr_upper ON movies (UPPER(pnr))"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_movies_hero_banner_id ON movies (is_hero_banner, id)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_movies_category_tag_id ON movies (category_tag, id)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_movies_imdb_id ON movies (imdb_id)"))
             conn.commit()
 
 

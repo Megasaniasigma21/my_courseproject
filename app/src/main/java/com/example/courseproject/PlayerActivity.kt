@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.google.android.material.button.MaterialButton
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
@@ -66,7 +67,15 @@ class PlayerActivity : AppCompatActivity() {
     private fun startPlayback() {
         retryButton.visibility = View.GONE
         player?.release()
-        val media = ExoPlayer.Builder(this).build().also { instance ->
+        val offlineId = intent.getStringExtra("offline_download_id")
+        val owner = Accounts.get(this).user
+        if (offlineId != null && (owner == null || !offlineId.startsWith(OfflineDownloads.ownerPrefix(owner.id)))) {
+            finish()
+            return
+        }
+        val mediaFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(if (offlineId != null) OfflineDownloads.offlineFactory(this) else OfflineDownloads.networkFactory(this))
+        val media = ExoPlayer.Builder(this).setMediaSourceFactory(mediaFactory).build().also { instance ->
             player = instance
             playerView.player = instance
             instance.addListener(object : Player.Listener {
@@ -79,7 +88,10 @@ class PlayerActivity : AppCompatActivity() {
             val resource = film.videoResource(this)
             Uri.parse("android.resource://$packageName/$resource")
         }
-        media.setMediaItem(MediaItem.fromUri(uri))
+        val item = MediaItem.Builder().setUri(uri).apply {
+            if (offlineId != null) setCustomCacheKey(offlineId)
+        }.build()
+        media.setMediaItem(item)
         media.prepare()
         media.playWhenReady = true
     }

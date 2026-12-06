@@ -13,6 +13,7 @@ import android.widget.ScrollView
 import androidx.appcompat.app.AppCompatActivity
 import coil.load
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class FilmDetailActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_FILM = "film"
@@ -31,7 +32,7 @@ class FilmDetailActivity : AppCompatActivity() {
         film = intent.readFilm() ?: run { finish(); return }
         showFilm(film!!)
         val selected = film!!
-        FilmRepository.loadFilm(this, selected.id, selected) { refreshed ->
+        FilmRepository.loadFilm(this, selected) { refreshed ->
             if (!isFinishing && !isDestroyed) {
                 if (Accounts.get(this).user == null) {
                     returnToSignIn()
@@ -63,7 +64,8 @@ class FilmDetailActivity : AppCompatActivity() {
                 intArrayOf(0xA8000000.toInt(), 0x00000000))
         }
         hero.addView(topShade, FrameLayout.LayoutParams(-1, dp(100), Gravity.TOP))
-        titleText = label(value.title, 30f, BochkinoColors.white, bold = true)
+        val title = if (value.episode != null) "${value.title}\n${Episode(value).label}" else value.title
+        titleText = label(title, 30f, BochkinoColors.white, bold = true)
         val heroWords = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM
@@ -106,15 +108,32 @@ class FilmDetailActivity : AppCompatActivity() {
         details.addView(label("★  ${"%.1f".format(java.util.Locale.US, value.rating)}  ·  Bochkino", 14f, BochkinoColors.green, bold = true).apply {
             setPadding(0, dp(9), 0, dp(17))
         })
-        details.addView(primaryButton("▶    Смотреть") {
-            startActivity(Intent(this, PlayerActivity::class.java).putExtra(EXTRA_FILM, value))
-        }, LinearLayout.LayoutParams(-1, dp(52)))
+        if (value.videoUrl.isNotBlank()) {
+            details.addView(primaryButton("▶    Смотреть") {
+                startActivity(Intent(this, PlayerActivity::class.java).putExtra(EXTRA_FILM, value))
+            }, LinearLayout.LayoutParams(-1, dp(52)))
+        }
+        if (value.videoUrl.startsWith("http")) {
+            details.addView(primaryButton("↓    Скачать") {
+                val user = Accounts.get(this).user
+                if (user != null) {
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+                    }
+                    runCatching { OfflineDownloads.start(this, value, user.id) }
+                        .onSuccess { android.widget.Toast.makeText(this, "Фильм добавлен в загрузки", android.widget.Toast.LENGTH_SHORT).show() }
+                        .onFailure { android.widget.Toast.makeText(this, "Не удалось начать загрузку", android.widget.Toast.LENGTH_LONG).show() }
+                }
+            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
+        }
         details.addView(label(if (intent.getBooleanExtra(EXTRA_SERIES, false)) "О сериале" else "О фильме", 19f, BochkinoColors.white, bold = true).apply {
             setPadding(0, dp(23), 0, dp(7))
         })
         details.addView(label(value.description, 15f, 0xFFE1E1E1.toInt()).apply {
             setLineSpacing(dp(3).toFloat(), 1f)
         })
+        if (value.sourceUrl.isBlank()) return
         details.addView(label("Видео и права", 17f, BochkinoColors.white, bold = true).apply {
             setPadding(0, dp(20), 0, dp(5))
         })

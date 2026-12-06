@@ -104,15 +104,15 @@ def normalize_duration_str(raw: Any) -> str:
 def map_resolution_to_label(width: int, height: int) -> str:
     """
     Сопоставляет ширину и высоту кадра со стандартными метками качества:
-    - До 720p: '144p', '240p', '360p', '480p', '720p HD'
-    - 1080p: '1080p Full HD'
+    - До 720p: '144p', '240p', '360p', '480p', 'HD'
+    - 1080p: 'FHD'
     - 1440p: '2K'
     - 2160p+: '4K'
 
-    Корректно обрабатывает широкоформатные фильмы 2.35:1 / 2.39:1 (например, 1920x800 -> 1080p Full HD).
+    Корректно обрабатывает широкоформатные фильмы 2.35:1 / 2.39:1 (например, 1920x800 -> FHD).
     """
     if width <= 0 or height <= 0:
-        return "1080p Full HD"
+        return "FHD"
 
     # Эффективная высота с учетом широкоформатного соотношения 16:9
     eff_height = max(height, int(width * 9 / 16)) if width > height else height
@@ -126,9 +126,9 @@ def map_resolution_to_label(width: int, height: int) -> str:
     elif eff_height <= 480:
         return "480p"
     elif eff_height <= 720:
-        return "720p HD"
+        return "HD"
     elif eff_height <= 1080:
-        return "1080p Full HD"
+        return "FHD"
     elif eff_height <= 1440:
         return "2K"
     else:
@@ -138,30 +138,30 @@ def map_resolution_to_label(width: int, height: int) -> str:
 def normalize_quality_str(raw: Any) -> str:
     """
     Нормализует строку разрешения к стандартным меткам:
-    '144p', '240p', '360p', '480p', '720p HD', '1080p Full HD', '2K', '4K'.
+    '144p', '240p', '360p', '480p', 'HD', 'FHD', '2K', '4K'.
 
     Примеры:
-    - '720p' -> '720p HD'
-    - '1080p' -> '1080p Full HD'
+    - '720p' -> 'HD'
+    - '1080p' -> 'FHD'
     - '4k' / '2160p' -> '4K'
     - '2k' / '1440p' -> '2K'
     """
     if raw is None:
-        return "1080p Full HD"
+        return "FHD"
 
     s = str(raw).strip()
     if not s:
-        return "1080p Full HD"
+        return "FHD"
 
     mapping = {
         "144p": "144p",
         "240p": "240p",
         "360p": "360p",
         "480p": "480p",
-        "720p": "720p HD",
-        "720p hd": "720p HD",
-        "1080p": "1080p Full HD",
-        "1080p full hd": "1080p Full HD",
+        "720p": "HD",
+        "HD": "HD",
+        "1080p": "FHD",
+        "FHD": "FHD",
         "1440p": "2K",
         "2k": "2K",
         "2160p": "4K",
@@ -183,9 +183,9 @@ def normalize_quality_str(raw: Any) -> str:
         if num <= 480:
             return "480p"
         if num <= 720:
-            return "720p HD"
+            return "HD"
         if num <= 1080:
-            return "1080p Full HD"
+            return "FHD"
         if num <= 1440:
             return "2K"
         return "4K"
@@ -255,7 +255,7 @@ def _extract_via_mp4_atoms(filepath: Path) -> Optional[Tuple[int, int, float]]:
                         payload = f.read(min(size - hdr_len, 96))
                         if len(payload) >= 84:
                             ver = payload[0]
-                            offset = 84 if ver == 1 else 76
+                            offset = 88 if ver == 1 else 76
                             if len(payload) >= offset + 8:
                                 w_fixed, h_fixed = struct.unpack(">II", payload[offset : offset + 8])
                                 w = w_fixed >> 16
@@ -407,7 +407,7 @@ def extract_video_metadata(video_path: str | Path) -> Dict[str, Any]:
         "height": int,
         "duration_seconds": float,
         "duration_formatted": str,   # '2 ч 29 мин'
-        "quality_label": str,        # '1080p Full HD', '720p HD', '4K' и т.д.
+        "quality_label": str,        # 'FHD', 'HD', '4K' и т.д.
         "backend": str,              # 'mp4_atoms', 'ffprobe', 'opencv', 'mutagen' или 'fallback'
         "filename": str,
         "file_size_bytes": int,
@@ -421,7 +421,7 @@ def extract_video_metadata(video_path: str | Path) -> Dict[str, Any]:
             "height": 1080,
             "duration_seconds": 0.0,
             "duration_formatted": "0 мин",
-            "quality_label": "1080p Full HD",
+            "quality_label": "FHD",
             "backend": "fallback",
             "filename": path.name,
             "file_size_bytes": 0,
@@ -435,7 +435,7 @@ def extract_video_metadata(video_path: str | Path) -> Dict[str, Any]:
             "height": 1080,
             "duration_seconds": 0.0,
             "duration_formatted": "0 мин",
-            "quality_label": "1080p Full HD",
+            "quality_label": "FHD",
             "backend": "fallback",
             "filename": path.name,
             "file_size_bytes": 0,

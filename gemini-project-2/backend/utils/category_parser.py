@@ -14,7 +14,7 @@ from typing import Any, List, Union
 
 logger = logging.getLogger("bochflix.categories")
 
-POPULAR_SLUGS = {"new", "popular", "new-popular", "novoe", "populyarnoe"}
+POPULAR_SLUGS = {"new", "popular", "new-popular", "new_popular", "novoe", "populyarnoe", "novoe-i-populyarnoe"}
 POPULAR_NAMES = {"новое", "популярное", "новое и популярное", "новое & популярное"}
 
 
