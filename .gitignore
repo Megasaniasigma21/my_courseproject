@@ -1,6 +1,7 @@
 *.iml
 .gradle
 /local.properties
+/PROJECT_CONTEXT.md
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
@@ -15,10 +16,16 @@
 local.properties
 /gemini-project-2/media/
 /gemini-project-2/data/
+/_docx_review/**/*.png
+/_docx_review/*.png
+/analytics_output/*.png
 *.db
 *.db-*
 *.db.*
 *.sqlite*
+*.py[cod]
+*.p12
+*.pfx
 *.key
 *.pem
 *.jks
@@ -46,4 +53,4 @@ output/
 desktop.ini
 /gemini-project-2/integration-staging/python/
 /gemini-project-2/integration-staging/android-before-server-auth/
-/PROJECT_CONTEXT.md
+/gemini-project-2/integration-staging/

@@ -241,6 +241,8 @@ app.include_router(user_data_router, prefix="/api")
 app.include_router(auth_module_router, prefix="/auth")
 app.include_router(films_router, prefix="/api")
 app.include_router(mobile_profile_router, prefix="/api/mobile")
+from recommendations import setup_recommendations
+setup_recommendations(app, expose_admin_routes=False)
 
 
 # Прямой доступ к полным фильмам через /media/video/ закрыт

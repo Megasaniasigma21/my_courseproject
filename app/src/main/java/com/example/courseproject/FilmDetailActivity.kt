@@ -28,6 +28,8 @@ class FilmDetailActivity : AppCompatActivity() {
 
     private lateinit var content: LinearLayout
     private var request: Call<FilmDto>? = null
+    private val detailHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var detailEvent: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +38,13 @@ class FilmDetailActivity : AppCompatActivity() {
             return
         }
         val film = intent.readFilm() ?: run { finish(); return }
+        detailEvent = Runnable {
+            Accounts.get(this).recommendationApi?.event(RecommendationEvent("DETAIL_VIEW", film.id))
+                ?.enqueue(object : retrofit2.Callback<Void> {
+                    override fun onResponse(call: Call<Void>, response: retrofit2.Response<Void>) = Unit
+                    override fun onFailure(call: Call<Void>, t: Throwable) = Unit
+                })
+        }.also { detailHandler.postDelayed(it, 5_000) }
         content = column().apply { setPadding(0, 0, 0, dp(22)) }
         val root = column().apply {
             addView(screenHeader(R.drawable.ic_bochflix_back, "Назад") { finish() },
@@ -53,6 +62,11 @@ class FilmDetailActivity : AppCompatActivity() {
                 else if (film != refreshed) renderFilm(refreshed)
             }
         }
+    }
+
+    override fun onStop() {
+        detailEvent?.let(detailHandler::removeCallbacks)
+        super.onStop()
     }
 
     private fun renderFilm(film: Film) {

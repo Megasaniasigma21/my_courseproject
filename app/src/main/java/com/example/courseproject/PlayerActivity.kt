@@ -23,6 +23,18 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var retryButton: MaterialButton
     private lateinit var film: Film
+    private var resumeRequest: retrofit2.Call<SavedProgress>? = null
+    private var resumePending = false
+    private var stopped = false
+    private var pendingPositionMs = 0L
+    private val resumeTimeout = Runnable { completeResume(null) }
+    private val progressHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val progressTick = object : Runnable {
+        override fun run() {
+            saveProgress()
+            progressHandler.postDelayed(this, 30_000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,11 +66,53 @@ class PlayerActivity : AppCompatActivity() {
         }
         frame.addView(retryButton, FrameLayout.LayoutParams(-2, dp(52), Gravity.CENTER))
         setContentView(frame)
-        startPlayback()
+        loadSavedProgress()
+        progressHandler.postDelayed(progressTick, 30_000)
+    }
+
+    private fun loadSavedProgress() {
+        if (intent.getStringExtra("offline_download_id") != null) {
+            startPlayback()
+            return
+        }
+        val api = Accounts.get(this).recommendationApi
+        if (api == null) { startPlayback(); return }
+        resumePending = true
+        progressHandler.postDelayed(resumeTimeout, 5_000)
+        resumeRequest = api.savedProgress(film.id, film.season, film.episode).also { call ->
+            call.enqueue(object : retrofit2.Callback<SavedProgress> {
+                override fun onResponse(call: retrofit2.Call<SavedProgress>, response: retrofit2.Response<SavedProgress>) {
+                    completeResume(if (response.isSuccessful) response.body() else null)
+                }
+                override fun onFailure(call: retrofit2.Call<SavedProgress>, t: Throwable) { completeResume(null) }
+            })
+        }
+    }
+
+    private fun completeResume(saved: SavedProgress?) {
+        if (!resumePending) return
+        resumePending = false
+        progressHandler.removeCallbacks(resumeTimeout)
+        resumeRequest?.cancel()
+        resumeRequest = null
+        pendingPositionMs = if (saved != null && !saved.finished) saved.position.coerceAtLeast(0).coerceAtMost(86_400) * 1000 else 0
+        if (!stopped && !isFinishing && !isDestroyed) startPlayback()
+    }
+
+    private fun saveProgress() {
+        val instance = player ?: return
+        val position = (instance.currentPosition / 1000).toInt()
+        if (position <= 0 || intent.getStringExtra("offline_download_id") != null) return
+        Accounts.get(this).recommendationApi?.progress(ProgressRequest(film.id, position, film.season, film.episode))
+            ?.enqueue(object : retrofit2.Callback<okhttp3.ResponseBody> {
+                override fun onResponse(call: retrofit2.Call<okhttp3.ResponseBody>, response: retrofit2.Response<okhttp3.ResponseBody>) { response.body()?.close() }
+                override fun onFailure(call: retrofit2.Call<okhttp3.ResponseBody>, t: Throwable) = Unit
+            })
     }
 
     private fun startPlayback() {
         retryButton.visibility = View.GONE
+        if (player != null) pendingPositionMs = player?.currentPosition ?: pendingPositionMs
         player?.release()
         val offlineId = intent.getStringExtra("offline_download_id")
         val owner = Accounts.get(this).user
@@ -85,16 +139,29 @@ class PlayerActivity : AppCompatActivity() {
             if (offlineId != null) setCustomCacheKey(offlineId)
         }.build()
         media.setMediaItem(item)
+        if (pendingPositionMs > 0) media.seekTo(pendingPositionMs)
         media.prepare()
         media.playWhenReady = true
     }
 
     override fun onStop() {
+        stopped = true
+        saveProgress()
         player?.pause()
         super.onStop()
     }
 
+    override fun onStart() {
+        super.onStart()
+        stopped = false
+        if (!resumePending && player == null && ::film.isInitialized) startPlayback()
+    }
+
     override fun onDestroy() {
+        resumePending = false
+        resumeRequest?.cancel()
+        progressHandler.removeCallbacks(resumeTimeout)
+        progressHandler.removeCallbacks(progressTick)
         if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null

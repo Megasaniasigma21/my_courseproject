@@ -14,13 +14,17 @@ os.environ.update(
     RATING_SYNC_ENABLED="false",
     COOKIE_SECURE="false",
     AUTH_TEST_MODE="false",
+    REC_DB_PATH=str(_test_path / "recommendations.db"),
+    REC_SCHEDULER_ENABLED="0",
 )
 
 
 def pytest_sessionfinish():
     from auth.config import reset_settings_cache
     from backend.database import engine
+    from recommendations.service import configure_service
 
+    configure_service(None)
     reset_settings_cache()
     engine.dispose()
     _test_data.cleanup()

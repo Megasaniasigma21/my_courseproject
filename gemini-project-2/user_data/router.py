@@ -19,6 +19,8 @@ from fastapi.routing import APIRoute
 
 from auth.config import get_settings
 from auth.dependencies import get_current_uid, verify_csrf_origin
+from recommendations.hooks import (emit_progress_saved, emit_favorite_added,
+    emit_favorite_removed, emit_watch_later_added, emit_watch_later_removed)
 
 from .db import (
     EpisodeNotFoundError,
@@ -243,7 +245,7 @@ async def update_movie_progress(
 ):
     settings = get_settings()
     try:
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             save_progress,
             settings,
             uid,
@@ -275,6 +277,11 @@ async def update_movie_progress(
         )
     except UserNotFoundError:
         _raise_user_not_found(request, uid)
+
+    await emit_progress_saved(uid, payload.movie_id, payload.position,
+        finished=bool(result.get("finished")),
+        is_series_episode=payload.season is not None)
+    return result
 
 
 @user_router.get(
@@ -349,7 +356,7 @@ async def _handle_list_add(
 ) -> ListActionResponse:
     settings = get_settings()
     try:
-        await asyncio.to_thread(add_to_user_list, settings, uid, list_kind, movie_id)
+        added = await asyncio.to_thread(add_to_user_list, settings, uid, list_kind, movie_id)
     except MovieNotFoundError:
         log_user_data_error(request, "movie_not_found", uid=uid)
         raise HTTPException(
@@ -367,12 +374,22 @@ async def _handle_list_add(
         )
     except UserNotFoundError:
         _raise_user_not_found(request, uid)
+    if added:
+        if list_kind == "favorites":
+            await emit_favorite_added(uid, movie_id)
+        elif list_kind == "watch_later":
+            await emit_watch_later_added(uid, movie_id)
     return ListActionResponse(movie_id=movie_id, active=True)
 
 
 async def _handle_list_remove(uid: str, list_kind: str, movie_id: int) -> ListActionResponse:
     settings = get_settings()
-    await asyncio.to_thread(remove_from_user_list, settings, uid, list_kind, movie_id)
+    removed = await asyncio.to_thread(remove_from_user_list, settings, uid, list_kind, movie_id)
+    if removed:
+        if list_kind == "favorites":
+            await emit_favorite_removed(uid, movie_id)
+        elif list_kind == "watch_later":
+            await emit_watch_later_removed(uid, movie_id)
     return ListActionResponse(movie_id=movie_id, active=False)
 
 

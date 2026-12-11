@@ -43,6 +43,7 @@ internal class Accounts private constructor(context: Context) {
     }
     private val profileApi by lazy { authenticatedApi.create(AccountApi::class.java) }
     val catalogueApi: BochkinoApi? by lazy { baseUrl?.let { authenticatedApi.create(BochkinoApi::class.java) } }
+    val recommendationApi: RecommendationApi? by lazy { baseUrl?.let { authenticatedApi.create(RecommendationApi::class.java) } }
 
     fun login(username: String, password: String) = synchronized(authLock) {
         val response = authApi.login(Credentials(username, password)).execute()

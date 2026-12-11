@@ -165,6 +165,35 @@ def _get_uid(users_db: Path, username: str) -> str:
     return row["UID"]
 
 
+def test_recommendations_api_and_user_signals(ud_env, tmp_path, monkeypatch):
+    from recommendations.service import configure_service, get_service
+    configure_service(None)
+    rec_path = tmp_path / "rec.db"
+    monkeypatch.setenv("REC_DB_PATH", str(rec_path))
+    try:
+        with TestClient(app) as guest:
+            assert guest.post("/api/recommendations/events", json={"event": "DETAIL_VIEW", "item_id": 1}).status_code == 401
+            assert guest.post("/api/recommendations/for-you", json={}).json()["profile_type"] == "guest"
+        tc = _register_login_client("recommend_user")
+        try:
+            assert tc.post("/api/recommendations/for-you", json={}).json()["profile_type"] == "user"
+            assert tc.post("/api/recommendations/hero-banners", json={}).status_code == 200
+            assert tc.post("/api/recommendations/events", json={"event": "DETAIL_VIEW", "item_id": 1}).status_code == 202
+            assert tc.post("/api/recommendations/events", headers={"Origin": "https://evil.example"}, json={"event": "DETAIL_VIEW", "item_id": 1}).status_code == 403
+            assert tc.put("/api/user/favorites/1").status_code == 200
+            assert tc.put("/api/user/favorites/1").status_code == 200
+            assert tc.post("/api/user/progress", json={"movie_id": 1, "position": 95}).status_code == 200
+            with sqlite3.connect(str(rec_path)) as db:
+                events = [row[0] for row in db.execute("SELECT event_type FROM rec_events")]
+            assert events.count("FAVORITE_ADDED") == 1
+            assert "COMPLETED" in events
+            assert "DETAIL_VIEW" in events
+        finally:
+            tc.__exit__(None, None, None)
+    finally:
+        configure_service(None)
+
+
 # ==============================================================================
 # 1. ГОСТЬ (401), CSRF (403) И ИЗОЛЯЦИЯ ПОЛЬЗОВАТЕЛЕЙ
 # ==============================================================================

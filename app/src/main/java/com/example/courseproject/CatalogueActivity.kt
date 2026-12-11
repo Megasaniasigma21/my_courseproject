@@ -46,6 +46,9 @@ class CatalogueActivity : AppCompatActivity() {
     private var request: Call<List<FilmDto>>? = null
     private var loading = false
     private var error: String? = null
+    private var recommendedIds: List<Int> = emptyList()
+    private var heroIds: List<Int> = emptyList()
+    private var recommendationFilms: List<Film> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +104,30 @@ class CatalogueActivity : AppCompatActivity() {
             renderCatalog()
         }
         refreshCatalog()
+        refreshRecommendations()
+    }
+
+    private fun refreshRecommendations() {
+        val api = Accounts.get(this).recommendationApi ?: return
+        fun update() { if (!isFinishing && !isDestroyed) renderCatalog() }
+        api.forYou(RecommendationRequest()).enqueue(object : retrofit2.Callback<RecommendationResponse> {
+            override fun onResponse(call: Call<RecommendationResponse>, response: retrofit2.Response<RecommendationResponse>) {
+                recommendedIds = response.body()?.takeIf { it.profileType == "user" }?.ids.orEmpty()
+                update()
+            }
+            override fun onFailure(call: Call<RecommendationResponse>, t: Throwable) = Unit
+        })
+        api.hero(RecommendationRequest()).enqueue(object : retrofit2.Callback<RecommendationResponse> {
+            override fun onResponse(call: Call<RecommendationResponse>, response: retrofit2.Response<RecommendationResponse>) {
+                heroIds = response.body()?.takeIf { it.profileType == "user" }?.ids.orEmpty()
+                update()
+            }
+            override fun onFailure(call: Call<RecommendationResponse>, t: Throwable) = Unit
+        })
+        FilmRepository.loadFilms(this, CatalogueSection.SERIES) { films, problem ->
+            if (problem == null) recommendationFilms = films
+            update()
+        }
     }
 
     private fun installDrawer() {
@@ -242,8 +269,19 @@ class CatalogueActivity : AppCompatActivity() {
 
     private fun renderCatalog() {
         content.removeAllViews()
-        val featured = allFilms.firstOrNull()
+        val itemsById = (allFilms + recommendationFilms).groupBy { it.id }
+        val featured = heroIds.firstNotNullOfOrNull { itemsById[it]?.firstOrNull() } ?: allFilms.firstOrNull()
         if (tab == BochflixTab.HOME && featured != null) content.addView(featuredCard(featured))
+        if (tab == BochflixTab.HOME) {
+            val suggested = recommendedIds.mapNotNull { itemsById[it] }.map { films ->
+                if (films.first().season != null) seriesEntry(Series(films.first().title, films.map(::Episode)))
+                else films.first().let { film -> CatalogEntry(film, film.title, film.year.takeIf { it > 0 }?.toString()) { openFilm(film) } }
+            }
+            if (suggested.isNotEmpty()) {
+                content.addView(label("Для вас", 23f, bold = true))
+                showShelf(suggested)
+            }
+        }
         content.addView(sectionButtons(), LinearLayout.LayoutParams(-1, dp(44)).apply {
             topMargin = dp(12)
             bottomMargin = dp(14)
