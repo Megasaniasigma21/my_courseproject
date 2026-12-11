@@ -1,17 +1,23 @@
 package com.example.courseproject
 
+import android.Manifest
 import android.content.Intent
-import android.graphics.drawable.GradientDrawable
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import coil.load
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import retrofit2.Call
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class FilmDetailActivity : AppCompatActivity() {
@@ -19,9 +25,9 @@ class FilmDetailActivity : AppCompatActivity() {
         const val EXTRA_FILM = "film"
         const val EXTRA_SERIES = "series"
     }
-    private var film: Film? = null
-    private lateinit var titleText: android.widget.TextView
-    private lateinit var details: LinearLayout
+
+    private lateinit var content: LinearLayout
+    private var request: Call<FilmDto>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,121 +35,131 @@ class FilmDetailActivity : AppCompatActivity() {
             returnToSignIn()
             return
         }
-        film = intent.readFilm() ?: run { finish(); return }
-        showFilm(film!!)
-        val selected = film!!
-        FilmRepository.loadFilm(this, selected) { refreshed ->
+        val film = intent.readFilm() ?: run { finish(); return }
+        content = column().apply { setPadding(0, 0, 0, dp(22)) }
+        val root = column().apply {
+            addView(screenHeader(R.drawable.ic_bochflix_back, "Назад") { finish() },
+                LinearLayout.LayoutParams(-1, dp(54)))
+            addView(ScrollView(this@FilmDetailActivity).apply {
+                addView(content, FrameLayout.LayoutParams(-1, -2))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(bottomNavigation(null, ::openTab))
+        }
+        installScreen(root)
+        renderFilm(film)
+        request = FilmRepository.loadFilm(this, film) { refreshed ->
             if (!isFinishing && !isDestroyed) {
-                if (Accounts.get(this).user == null) {
-                    returnToSignIn()
-                    return@loadFilm
-                }
-                film = refreshed
-                showFilm(refreshed)
+                if (Accounts.get(this).user == null) returnToSignIn()
+                else if (film != refreshed) renderFilm(refreshed)
             }
         }
     }
 
-    private fun showFilm(value: Film) {
-        val scroll = ScrollView(this).apply { clipToPadding = false }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BochkinoColors.background)
-            setPadding(0, 0, 0, dp(26))
-        }
-        val hero = FrameLayout(this).apply { clipToOutline = true }
-        val image = ImageView(this).apply {
+    private fun renderFilm(film: Film) {
+        content.removeAllViews()
+        val height = (resources.configuration.screenWidthDp - 20).coerceIn(280, 450)
+        content.addView(artwork(film), LinearLayout.LayoutParams(-1, dp(height)).apply {
+            setMargins(dp(10), 0, dp(10), 0)
+        })
+        content.addView(column().apply {
+            setPadding(dp(16), 0, dp(16), 0)
+            if (film.videoUrl.isNotBlank()) {
+                addView(playbackActions(film), LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(4) })
+            }
+            addView(metadata(film), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+            if (film.description.isNotBlank()) {
+                addView(description(film), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(15) })
+            }
+            if (film.sourceUrl.isNotBlank()) {
+                addView(label("Видео и права", 16f, bold = true),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+                addView(label(listOf(film.creator, film.license).filter(String::isNotBlank).joinToString(" · "),
+                    13f, BochflixColors.muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+                addView(secondaryAction("Открыть источник ↗") {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(film.sourceUrl))) }
+                }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START })
+            }
+        })
+    }
+
+    private fun artwork(film: Film) = FrameLayout(this).apply {
+        background = panel(BochflixColors.surfaceRaised, 16)
+        clipToOutline = true
+        addView(ImageView(this@FilmDetailActivity).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            if (value.posterUrl.startsWith("http")) load(value.posterUrl)
-            else value.posterResource(this@FilmDetailActivity).takeIf { it != 0 }?.let(::setImageResource)
-        }
-        hero.addView(image, FrameLayout.LayoutParams(-1, -1))
-        hero.addView(View(this).apply { setBackgroundColor(0x90000000.toInt()) }, FrameLayout.LayoutParams(-1, -1))
-        val topShade = View(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xA8000000.toInt(), 0x00000000))
-        }
-        hero.addView(topShade, FrameLayout.LayoutParams(-1, dp(100), Gravity.TOP))
-        val title = if (value.episode != null) "${value.title}\n${Episode(value).label}" else value.title
-        titleText = label(title, 30f, BochkinoColors.white, bold = true)
-        val heroWords = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.BOTTOM
-            setPadding(dp(22), dp(12), dp(22), dp(22))
-            addView(label("BOCHKINO ORIGINAL", 10f, BochkinoColors.white, bold = true).apply { letterSpacing = .13f })
-            addView(titleText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        }
-        hero.addView(heroWords, FrameLayout.LayoutParams(-1, -1))
-        val back = android.widget.TextView(this).apply {
-            text = "‹"
-            textSize = 34f
-            gravity = Gravity.CENTER
-            setTextColor(BochkinoColors.white)
-            background = GradientDrawable().apply {
-                setColor(0x66000000)
-                shape = GradientDrawable.OVAL
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            film.loadPoster(this)
+        }, FrameLayout.LayoutParams(-1, -1))
+        addView(View(this@FilmDetailActivity).apply { background = artworkShade() },
+            FrameLayout.LayoutParams(-1, -1))
+        addView(column().apply {
+            setPadding(dp(12), dp(12), dp(12), dp(14))
+            addView(label(film.title, 33f, bold = true))
+            if (film.episode != null) {
+                addView(label(Episode(film).label, 14f, BochflixColors.white),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
             }
-            contentDescription = "Назад"
-            setOnClickListener { finish() }
-        }
-        hero.addView(back, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START).apply {
-            setMargins(dp(16), dp(14), 0, 0)
-        })
-        content.addView(hero, LinearLayout.LayoutParams(-1, dp(335)))
-
-        details = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(19), dp(22), 0)
-        }
-        content.addView(details)
-        scroll.addView(content)
-        installScreen(scroll)
-        fillDetails(value)
+        }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
     }
 
-    private fun fillDetails(value: Film) {
-        if (!::details.isInitialized) return
-        details.removeAllViews()
-        details.addView(label("${value.year}   ·   ${value.genre}   ·   ${value.duration}", 13f, BochkinoColors.muted))
-        details.addView(label("★  ${"%.1f".format(java.util.Locale.US, value.rating)}  ·  Bochkino", 14f, BochkinoColors.green, bold = true).apply {
-            setPadding(0, dp(9), 0, dp(17))
-        })
-        if (value.videoUrl.isNotBlank()) {
-            details.addView(primaryButton("▶    Смотреть") {
-                startActivity(Intent(this, PlayerActivity::class.java).putExtra(EXTRA_FILM, value))
-            }, LinearLayout.LayoutParams(-1, dp(52)))
+    private fun playbackActions(film: Film) = row().apply {
+        addView(primaryButton("Смотреть", R.drawable.ic_bochflix_play) {
+            startActivity(Intent(this@FilmDetailActivity, PlayerActivity::class.java).putExtra(EXTRA_FILM, film))
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        if (film.videoUrl.startsWith("http")) {
+            addView(iconButton(R.drawable.ic_bochflix_download, "Скачать для офлайн-просмотра") {
+                downloadFilm(film)
+            }.apply {
+                background = panel(BochflixColors.surface, 12, BochflixColors.border)
+                foreground = pressFeedback()
+            }, LinearLayout.LayoutParams(dp(50), -1).apply { marginStart = dp(8) })
         }
-        if (value.videoUrl.startsWith("http")) {
-            details.addView(primaryButton("↓    Скачать") {
-                val user = Accounts.get(this).user
-                if (user != null) {
-                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                        androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-                    }
-                    runCatching { OfflineDownloads.start(this, value, user.id) }
-                        .onSuccess { android.widget.Toast.makeText(this, "Фильм добавлен в загрузки", android.widget.Toast.LENGTH_SHORT).show() }
-                        .onFailure { android.widget.Toast.makeText(this, "Не удалось начать загрузку", android.widget.Toast.LENGTH_LONG).show() }
-                }
-            }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
-        }
-        details.addView(label(if (intent.getBooleanExtra(EXTRA_SERIES, false)) "О сериале" else "О фильме", 19f, BochkinoColors.white, bold = true).apply {
-            setPadding(0, dp(23), 0, dp(7))
-        })
-        details.addView(label(value.description, 15f, 0xFFE1E1E1.toInt()).apply {
-            setLineSpacing(dp(3).toFloat(), 1f)
-        })
-        if (value.sourceUrl.isBlank()) return
-        details.addView(label("Видео и права", 17f, BochkinoColors.white, bold = true).apply {
-            setPadding(0, dp(20), 0, dp(5))
-        })
-        details.addView(label("${value.creator} · ${value.license}", 12f, BochkinoColors.muted))
-        details.addView(label("Открыть источник ↗", 12f, BochkinoColors.white).apply {
-            setPadding(0, dp(7), 0, 0)
-            setOnClickListener {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(value.sourceUrl))) }
+    }
+
+    private fun metadata(film: Film) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        val values = listOfNotNull(
+            film.year.takeIf { it > 0 }?.toString(),
+            film.duration.takeIf { it.isNotBlank() },
+            film.genre.takeIf { it.isNotBlank() }
+        )
+        addView(row().apply {
+            film.ratingText()?.let {
+                addView(ratingBadge(it), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+            }
+            values.forEach { value ->
+                addView(label(value, 12f, bold = true).apply {
+                    background = panel(BochflixColors.surfaceRaised, 7)
+                    setPadding(dp(9), dp(6), dp(9), dp(6))
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
             }
         })
+        visibility = if (film.ratingText() == null && values.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun description(film: Film) = column().apply {
+        background = panel(BochflixColors.surface, 16, BochflixColors.border)
+        setPadding(dp(15), dp(15), dp(15), dp(16))
+        addView(label(if (intent.getBooleanExtra(EXTRA_SERIES, false)) "О сериале" else "Описание", 18f, bold = true))
+        addView(label(film.description, 15f, BochflixColors.muted).apply {
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+    }
+
+    private fun downloadFilm(film: Film) {
+        val user = Accounts.get(this).user ?: return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+        }
+        runCatching { OfflineDownloads.start(this, film, user.id) }
+            .onSuccess { Toast.makeText(this, "Фильм добавлен в загрузки", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(this, "Не удалось начать загрузку", Toast.LENGTH_LONG).show() }
+    }
+
+    override fun onDestroy() {
+        request?.cancel()
+        super.onDestroy()
     }
 }
 

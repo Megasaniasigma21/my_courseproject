@@ -2,13 +2,22 @@
     <!-- Base application theme. -->
     <style name="Base.Theme.CourseProject" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#E50914</item>
-        <item name="colorPrimary">#E50914</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="android:statusBarColor">#101010</item>
-        <item name="android:navigationBarColor">#101010</item>
+        <item name="android:colorAccent">#F7F7F7</item>
+        <item name="colorPrimary">#F7F7F7</item>
+        <item name="colorOnPrimary">#080809</item>
+        <item name="colorPrimaryContainer">#303033</item>
+        <item name="colorOnPrimaryContainer">#F7F7F7</item>
+        <item name="colorSecondary">#ACACB2</item>
+        <item name="colorSecondaryContainer">#303033</item>
+        <item name="colorOnSecondaryContainer">#F7F7F7</item>
+        <item name="colorSurface">#131315</item>
+        <item name="colorOnSurface">#F7F7F7</item>
+        <item name="colorOnSurfaceVariant">#ACACB2</item>
+        <item name="colorOutline">#56565B</item>
+        <item name="android:statusBarColor">#080809</item>
+        <item name="android:navigationBarColor">#080809</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowBackground">#101010</item>
+        <item name="android:windowBackground">#080809</item>
     </style>
 
     <style name="Theme.CourseProject" parent="Base.Theme.CourseProject" />

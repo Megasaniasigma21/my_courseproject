@@ -2,10 +2,8 @@ package com.example.courseproject
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.Gravity
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.concurrent.Executors
@@ -21,51 +19,40 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         clearLegacyStorage()
 
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(26), dp(30), dp(26), dp(24))
-            setBackgroundColor(BochkinoColors.background)
-        }
-        val scroll = ScrollView(this).apply { isFillViewport = true }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        content.addView(label("BOCHKINO", 34f, BochkinoColors.red, bold = true).apply {
-            letterSpacing = .12f
-        })
-        content.addView(label("Смотри хорошее кино", 26f, BochkinoColors.white, bold = true).apply {
-            setPadding(0, dp(12), 0, dp(5))
-        })
-        content.addView(label("Войди, чтобы продолжить", 15f, BochkinoColors.muted))
-
-        usernameInput = inputField("Логин", android.text.InputType.TYPE_CLASS_TEXT).apply {
+        val content = authCard()
+        usernameInput = inputField("Логин", android.text.InputType.TYPE_CLASS_TEXT, R.drawable.ic_bochflix_profile).apply {
             setSingleLine()
             isSaveEnabled = false
-            contentDescription = "Логин"
+            if (android.os.Build.VERSION.SDK_INT >= 26) setAutofillHints(android.view.View.AUTOFILL_HINT_USERNAME)
         }
-        content.addView(usernameInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(34) })
+        content.addView(usernameInput, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(26) })
 
-        passwordInput = inputField("Пароль", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
+        passwordInput = inputField(
+            "Пароль",
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            R.drawable.ic_bochflix_lock
+        ).apply {
             setSingleLine()
             isSaveEnabled = false
-            contentDescription = "Пароль"
+            if (android.os.Build.VERSION.SDK_INT >= 26) setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, action, _ ->
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE || !signInButton.isEnabled) {
+                    return@setOnEditorActionListener false
+                }
+                signIn()
+                true
+            }
         }
-        content.addView(passwordInput, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12) })
+        content.addView(passwordInput, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(10) })
+        content.addView(passwordVisibility(passwordInput))
 
         signInButton = primaryButton("Войти") { signIn() }
-        content.addView(signInButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(24) })
-        content.addView(secondaryAction("Ещё нет аккаунта?  Зарегистрироваться") {
+        content.addView(signInButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(4) })
+        content.addView(secondaryAction("Создать аккаунт") {
             startActivity(Intent(this, RegistrationActivity::class.java))
-        }, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(8) })
-        content.addView(label("Короткие истории о природе — уже внутри.", 13f, BochkinoColors.muted).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(38), 0, 0)
-        })
-        scroll.addView(content)
-        page.addView(scroll, LinearLayout.LayoutParams(-1, -1))
-        installScreen(page)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+        installScreen(authForm(content))
         restoreSession()
     }
 

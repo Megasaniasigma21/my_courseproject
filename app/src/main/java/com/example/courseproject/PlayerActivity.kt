@@ -42,22 +42,15 @@ class PlayerActivity : AppCompatActivity() {
             contentDescription = "Видеоплеер: ${film.title}"
         }
         frame.addView(playerView, FrameLayout.LayoutParams(-1, -1))
-        val back = MaterialButton(this).apply {
-            text = "‹  Назад"
-            isAllCaps = false
-            setTextColor(BochkinoColors.white)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(0xAA171717.toInt())
-            cornerRadius = dp(7)
-            setOnClickListener { finish() }
+        val back = iconButton(R.drawable.ic_bochflix_back, "Назад") { finish() }.apply {
+            background = panel(0xBB131315.toInt(), 12)
+            foreground = pressFeedback()
         }
-        frame.addView(back, FrameLayout.LayoutParams(dp(108), dp(45), Gravity.TOP or Gravity.START).apply {
-            setMargins(dp(18), dp(18), 0, 0)
+        frame.addView(back, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(22), dp(14), 0, 0)
         })
-        retryButton = MaterialButton(this).apply {
-            text = "Не удалось загрузить. Повторить"
-            isAllCaps = false
+        retryButton = primaryButton("Повторить воспроизведение") { startPlayback() }.apply {
             visibility = View.GONE
-            setOnClickListener { startPlayback() }
         }
         frame.addView(retryButton, FrameLayout.LayoutParams(-2, dp(52), Gravity.CENTER))
         setContentView(frame)
@@ -102,7 +95,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        playerView.player = null
+        if (::playerView.isInitialized) playerView.player = null
         player?.release()
         player = null
         super.onDestroy()

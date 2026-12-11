@@ -4,6 +4,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.content.Intent
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.ScrollView
 import androidx.media3.exoplayer.offline.Download
 import android.widget.LinearLayout
@@ -34,19 +37,23 @@ class AccountActivity : AppCompatActivity() {
             returnToSignIn()
             return
         }
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(40), dp(24), dp(24))
-            setBackgroundColor(BochkinoColors.background)
+        val page = column().apply { setPadding(dp(16), dp(6), dp(16), dp(24)) }
+        val identity = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = panel(BochflixColors.surface, 22, BochflixColors.border)
+            setPadding(dp(18), dp(20), dp(18), dp(18))
+            addView(wordmark(id = true), LinearLayout.LayoutParams(dp(140), dp(37)))
+            val initials = user.name.take(2).uppercase()
+            addView(label(initials, 24f, BochflixColors.amber, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = panel(0xFF2C2116.toInt(), 36, 0xFF795C3A.toInt())
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(68), dp(68)).apply { topMargin = dp(18) })
+            addView(label(user.name, 22f, bold = true).apply {
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        page.addView(secondaryAction("‹ Назад") { finish() })
-        page.addView(label("Аккаунт", 26f, BochkinoColors.white, bold = true))
-        page.addView(label(user.name, 22f, BochkinoColors.white))
-        page.addView(label("Скачанные фильмы", 20f, BochkinoColors.white, bold = true).apply {
-            setPadding(0, dp(24), 0, dp(8))
-        })
-        downloadsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        page.addView(downloadsList)
+        page.addView(identity)
         val signOut = primaryButton("Выйти из аккаунта") {}
         signOut.setOnClickListener {
             signOut.isEnabled = false
@@ -65,8 +72,22 @@ class AccountActivity : AppCompatActivity() {
                 }
             }
         }
-        page.addView(signOut)
-        installScreen(ScrollView(this).apply { addView(page) })
+        identity.addView(signOut, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(18) })
+
+        page.addView(label("Загрузки", 22f, bold = true), LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(23)
+            bottomMargin = dp(10)
+        })
+        downloadsList = column()
+        page.addView(downloadsList)
+        installScreen(column().apply {
+            addView(screenHeader(R.drawable.ic_bochflix_back, "Назад") { finish() },
+                LinearLayout.LayoutParams(-1, dp(54)))
+            addView(ScrollView(this@AccountActivity).apply {
+                addView(page, FrameLayout.LayoutParams(-1, -2))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(bottomNavigation(BochflixTab.PROFILE) { if (it != BochflixTab.PROFILE) openTab(it) })
+        })
     }
 
     override fun onResume() {
@@ -105,9 +126,9 @@ class AccountActivity : AppCompatActivity() {
                 downloadsList.removeAllViews()
                 val downloads = result.getOrNull()
                 if (downloads == null) {
-                    downloadsList.addView(label("Не удалось открыть список загрузок", 14f, BochkinoColors.muted))
+                    downloadsList.addView(label("Не удалось открыть список загрузок", 14f, BochflixColors.muted))
                 } else if (downloads.isEmpty()) {
-                    downloadsList.addView(label("Пока нет загруженных фильмов", 14f, BochkinoColors.muted))
+                    downloadsList.addView(label("Пока нет загруженных фильмов", 14f, BochflixColors.muted))
                 } else downloads.forEach { addDownload(it) }
             }
         }
@@ -115,11 +136,10 @@ class AccountActivity : AppCompatActivity() {
 
     private fun addDownload(download: Download) {
         val film = OfflineDownloads.film(download) ?: return
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(10), 0, dp(10))
+        val card = column().apply {
+            background = panel(BochflixColors.surface, 16, BochflixColors.border)
+            setPadding(dp(12), dp(12), dp(12), dp(5))
         }
-        card.addView(label(film.title, 17f, BochkinoColors.white, bold = true))
         val status = when (download.state) {
             Download.STATE_COMPLETED -> "Скачан"
             Download.STATE_FAILED -> "Ошибка загрузки"
@@ -129,13 +149,25 @@ class AccountActivity : AppCompatActivity() {
             Download.STATE_STOPPED -> "Приостановлен"
             else -> "Ожидает загрузки"
         }
-        card.addView(label(status, 14f, BochkinoColors.muted))
+        card.addView(row().apply {
+            addView(ImageView(this@AccountActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = panel(BochflixColors.surfaceRaised, 8)
+                clipToOutline = true
+                film.loadPoster(this)
+            }, LinearLayout.LayoutParams(dp(52), dp(76)))
+            addView(column().apply {
+                addView(label(film.title, 16f, bold = true))
+                addView(label(status, 13f, BochflixColors.muted),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+        })
         if (download.state == Download.STATE_COMPLETED) {
-            card.addView(primaryButton("▶ Смотреть офлайн") {
+            card.addView(primaryButton("Смотреть офлайн", R.drawable.ic_bochflix_play) {
                 startActivity(Intent(this, PlayerActivity::class.java)
                     .putExtra(FilmDetailActivity.EXTRA_FILM, film)
                     .putExtra("offline_download_id", download.request.id))
-            })
+            }, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
         }
         if (download.state == Download.STATE_FAILED || download.state == Download.STATE_STOPPED) {
             card.addView(secondaryAction("Повторить загрузку") {
@@ -146,7 +178,7 @@ class AccountActivity : AppCompatActivity() {
             OfflineDownloads.remove(this, download)
             loadDownloads()
         })
-        downloadsList.addView(card)
+        downloadsList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
     }
 
     override fun onDestroy() {

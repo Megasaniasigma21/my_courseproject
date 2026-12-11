@@ -1,14 +1,17 @@
 package com.example.courseproject
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.text.Editable
-import android.text.TextWatcher
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -16,111 +19,114 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.graphics.drawable.DrawerArrowDrawable
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.GravityCompat
+import androidx.core.view.isVisible
 import androidx.drawerlayout.widget.DrawerLayout
-import coil.load
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationView
+import retrofit2.Call
 
 class CatalogueActivity : AppCompatActivity() {
+    companion object {
+        const val EXTRA_TAB = "catalogue_tab"
+    }
+
     private lateinit var drawer: DrawerLayout
     private lateinit var navigation: NavigationView
+    private lateinit var navigationHost: FrameLayout
     private lateinit var scroll: ScrollView
-    private lateinit var heading: TextView
-    private lateinit var recommendation: TextView
+    private lateinit var search: EditText
+    private lateinit var searchButton: ImageButton
+    private lateinit var content: LinearLayout
+    private var tab = BochflixTab.HOME
     private var section = CatalogueSection.FILMS
     private val loaded = mutableMapOf<CatalogueSection, List<Film>>()
-    private lateinit var page: LinearLayout
-    private lateinit var search: android.widget.EditText
-    private lateinit var hero: FrameLayout
-    private lateinit var filmsList: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var retry: com.google.android.material.button.MaterialButton
     private var allFilms: List<Film> = emptyList()
-    private var request: retrofit2.Call<List<FilmDto>>? = null
+    private var request: Call<List<FilmDto>>? = null
+    private var loading = false
+    private var error: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val user = Accounts.get(this).user ?: run {
+        if (Accounts.get(this).user == null) {
             returnToSignIn()
             return
         }
+        tab = readTab(savedInstanceState?.getString(EXTRA_TAB) ?: intent.getStringExtra(EXTRA_TAB))
         section = CatalogueSection.entries.firstOrNull { it.apiValue == savedInstanceState?.getString("section") }
             ?: CatalogueSection.FILMS
         drawer = DrawerLayout(this)
-        page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BochkinoColors.background)
-        }
-        page.addView(buildHeader(user.name), LinearLayout.LayoutParams(-1, dp(62)))
-        scroll = ScrollView(this).apply { clipToPadding = false }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(24))
-        }
-        content.addView(label("Добро пожаловать, ${user.name}", 14f, BochkinoColors.muted).apply {
-            setPadding(0, dp(6), 0, dp(10))
-        })
-        search = inputField("Поиск по каталогу", android.text.InputType.TYPE_CLASS_TEXT).apply {
+        search = inputField("Поиск по названию", android.text.InputType.TYPE_CLASS_TEXT, R.drawable.ic_bochflix_search).apply {
             setSingleLine()
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-            contentDescription = "Поиск по каталогу"
-        }
-        content.addView(search, LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(16) })
-        status = label("", 13f, BochkinoColors.muted).apply { visibility = View.GONE }
-        content.addView(status, LinearLayout.LayoutParams(-1, -2))
-        retry = secondaryButton("Повторить загрузку") { refreshCatalog() }.apply { visibility = View.GONE }
-        content.addView(retry, LinearLayout.LayoutParams(-1, dp(44)))
-
-        recommendation = label("Рекомендуем", 21f, BochkinoColors.white, bold = true).apply {
-            setPadding(0, dp(2), 0, dp(12))
-        }
-        content.addView(recommendation)
-        hero = FrameLayout(this).apply {
-            background = roundedBackground(BochkinoColors.surfaceRaised, 12)
-            clipToOutline = true
-        }
-        content.addView(hero, LinearLayout.LayoutParams(-1, dp(256)).apply { bottomMargin = dp(22) })
-        heading = label(section.title, 21f, BochkinoColors.white, bold = true).apply {
-            setPadding(0, 0, 0, dp(12))
-        }
-        content.addView(heading)
-        filmsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(filmsList)
-        scroll.addView(content)
-        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        drawer.addView(page, DrawerLayout.LayoutParams(-1, -1))
-        installNavigation()
-        installScreen(FrameLayout(this).apply { addView(drawer) })
-
-        search.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = renderCatalog()
-            override fun afterTextChanged(s: Editable?) = Unit
-        })
-        refreshCatalog()
-    }
-
-    private fun installNavigation() {
-        navigation = NavigationView(this).apply {
-            setBackgroundColor(BochkinoColors.surface)
-            itemTextColor = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(BochkinoColors.red, BochkinoColors.white)
-            )
-            for (item in CatalogueSection.entries) {
-                menu.add(1, item.menuId, item.ordinal, item.title)
-            }
-            menu.setGroupCheckable(1, true, true)
-            setCheckedItem(section.menuId)
-            setNavigationItemSelectedListener { item ->
-                val next = CatalogueSection.entries.first { it.menuId == item.itemId }
-                drawer.closeDrawer(GravityCompat.START)
-                if (section != next) selectSection(next)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setText(savedInstanceState?.getString("query").orEmpty())
+            isVisible = savedInstanceState?.getBoolean("searchVisible") == true
+            setOnEditorActionListener { _, action, _ ->
+                if (action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
+                hideKeyboard()
                 true
             }
         }
-        drawer.addView(navigation, DrawerLayout.LayoutParams(dp(280), -1, GravityCompat.START))
+        searchButton = iconButton(R.drawable.ic_bochflix_search, "Открыть поиск") {
+            if (search.isVisible) closeSearch() else openSearch()
+        }
+        val page = column().apply {
+            isFocusableInTouchMode = true
+            addView(screenHeader(R.drawable.ic_bochflix_menu, "Открыть меню разделов", searchButton) {
+                drawer.openDrawer(GravityCompat.START)
+            }, LinearLayout.LayoutParams(-1, dp(54)))
+            addView(search, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                setMargins(dp(16), 0, dp(16), dp(12))
+            })
+            content = column().apply { setPadding(dp(16), 0, dp(16), dp(20)) }
+            scroll = ScrollView(this@CatalogueActivity).apply {
+                isFillViewport = true
+                addView(content, FrameLayout.LayoutParams(-1, -2))
+            }
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            navigationHost = FrameLayout(this@CatalogueActivity)
+            addView(navigationHost, LinearLayout.LayoutParams(-1, -2))
+        }
+        drawer.addView(page, DrawerLayout.LayoutParams(-1, -1))
+        installDrawer()
+        installScreen(FrameLayout(this).apply {
+            addView(drawer, FrameLayout.LayoutParams(-1, -1))
+        })
+        updateSearchButton()
+        updateBottomNavigation()
+        page.requestFocus()
+        search.doAfterTextChanged {
+            scroll.scrollTo(0, 0)
+            renderCatalog()
+        }
+        refreshCatalog()
+    }
+
+    private fun installDrawer() {
+        navigation = NavigationView(this).apply {
+            setBackgroundColor(BochflixColors.surface)
+            itemTextColor = ColorStateList.valueOf(BochflixColors.white)
+            itemIconTintList = ColorStateList.valueOf(BochflixColors.white)
+            addHeaderView(column().apply {
+                setPadding(dp(24), dp(20), dp(24), dp(18))
+                addView(wordmark(), LinearLayout.LayoutParams(dp(104), dp(30)))
+            })
+            for (item in CatalogueSection.entries) {
+                menu.add(1, item.menuId, item.ordinal, item.title).setIcon(R.drawable.ic_bochflix_catalog)
+            }
+            menu.add(2, 3, 2, "Профиль").setIcon(R.drawable.ic_bochflix_profile)
+            menu.setGroupCheckable(1, true, true)
+            setCheckedItem(section.menuId)
+            setNavigationItemSelectedListener { item ->
+                drawer.closeDrawer(GravityCompat.START)
+                val next = CatalogueSection.entries.firstOrNull { it.menuId == item.itemId }
+                if (next != null) showTab(BochflixTab.CATALOGUE, next)
+                else openTab(BochflixTab.PROFILE)
+                true
+            }
+        }
+        drawer.addView(navigation, DrawerLayout.LayoutParams(dp(272), -1, GravityCompat.START))
         drawer.setDrawerTitle(GravityCompat.START, "Разделы каталога")
         val closeDrawer = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() = drawer.closeDrawer(GravityCompat.START)
@@ -133,216 +139,283 @@ class CatalogueActivity : AppCompatActivity() {
         })
     }
 
-    private fun selectSection(next: CatalogueSection) {
-        request?.cancel()
+    private fun updateBottomNavigation() {
+        navigationHost.removeAllViews()
+        navigationHost.addView(bottomNavigation(tab) { destination ->
+            when (destination) {
+                BochflixTab.HOME -> showTab(destination, CatalogueSection.FILMS)
+                BochflixTab.CATALOGUE -> showTab(destination, section)
+                BochflixTab.PROFILE -> {
+                    hideKeyboard()
+                    openTab(destination)
+                }
+            }
+        })
+    }
+
+    private fun showTab(destination: BochflixTab, next: CatalogueSection) {
+        if (tab == destination && section == next) return
+        val changedSection = next != section
+        if (changedSection) {
+            request?.cancel()
+            request = null
+            loading = false
+            error = null
+            allFilms = loaded[next].orEmpty()
+        }
+        tab = destination
         section = next
-        heading.text = next.title
-        val cached = loaded[next]
-        allFilms = cached.orEmpty()
-        status.visibility = View.GONE
-        retry.visibility = View.GONE
-        search.text.clear()
+        closeSearch()
+        navigation.setCheckedItem(section.menuId)
+        updateBottomNavigation()
         scroll.scrollTo(0, 0)
-        if (cached == null) refreshCatalog() else renderCatalog()
+        if (changedSection && next !in loaded) refreshCatalog() else renderCatalog()
+    }
+
+    private fun openSearch() {
+        showTab(BochflixTab.CATALOGUE, section)
+        search.isVisible = true
+        updateSearchButton()
+        search.requestFocus()
+        search.post {
+            if (search.hasFocus()) getSystemService(InputMethodManager::class.java).showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun closeSearch() {
+        if (!search.isVisible) return
+        hideKeyboard()
+        search.isVisible = false
+        search.text.clear()
+        updateSearchButton()
+    }
+
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(search.windowToken, 0)
+        search.clearFocus()
+    }
+
+    private fun updateSearchButton() {
+        val description = if (search.isVisible) "Закрыть поиск" else "Открыть поиск"
+        searchButton.setImageResource(if (search.isVisible) R.drawable.ic_bochflix_close else R.drawable.ic_bochflix_search)
+        searchButton.contentDescription = description
+        androidx.appcompat.widget.TooltipCompat.setTooltipText(searchButton, description)
+    }
+
+    private fun readTab(value: String?) =
+        if (value == BochflixTab.CATALOGUE.name) BochflixTab.CATALOGUE else BochflixTab.HOME
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val destination = readTab(intent.getStringExtra(EXTRA_TAB))
+        showTab(destination, if (destination == BochflixTab.HOME) CatalogueSection.FILMS else section)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(EXTRA_TAB, tab.name)
         outState.putString("section", section.apiValue)
+        outState.putBoolean("searchVisible", search.isVisible)
+        outState.putString("query", search.text.toString())
         super.onSaveInstanceState(outState)
-    }
-
-    private fun buildHeader(name: String): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(18), 0, dp(18), 0)
-        addView(ImageButton(this@CatalogueActivity).apply {
-            contentDescription = "Открыть меню разделов"
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            setImageDrawable(DrawerArrowDrawable(this@CatalogueActivity).apply { color = BochkinoColors.white })
-            setOnClickListener { drawer.openDrawer(GravityCompat.START) }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        addView(label("BOCHKINO", 22f, BochkinoColors.red, bold = true).apply { letterSpacing = .12f },
-            LinearLayout.LayoutParams(0, -2, 1f))
-        val profile = TextView(this@CatalogueActivity).apply {
-            text = name.take(1).uppercase()
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(BochkinoColors.white)
-            background = roundedBackground(BochkinoColors.red, 24)
-            contentDescription = "Аккаунт"
-            setOnClickListener {
-                startActivity(Intent(this@CatalogueActivity, AccountActivity::class.java))
-            }
-        }
-        addView(profile, LinearLayout.LayoutParams(dp(38), dp(38)))
     }
 
     private fun refreshCatalog() {
         val requestedSection = section
-        status.text = "Загрузка…"
-        status.visibility = View.VISIBLE
-        retry.visibility = View.GONE
-        renderCatalog()
-        retry.isEnabled = false
         request?.cancel()
-        request = FilmRepository.loadFilms(this, requestedSection) { films, error ->
+        loading = true
+        error = null
+        renderCatalog()
+        request = FilmRepository.loadFilms(this, requestedSection) { films, problem ->
             if (requestedSection != section || isFinishing || isDestroyed) return@loadFilms
             if (Accounts.get(this).user == null) {
                 returnToSignIn()
                 return@loadFilms
             }
-            if (error == null) loaded[requestedSection] = films
+            if (problem == null) loaded[requestedSection] = films
             allFilms = films
-            status.visibility = if (error == null) View.GONE else View.VISIBLE
-            status.text = error.orEmpty()
-            retry.visibility = if (error == null) View.GONE else View.VISIBLE
-            retry.isEnabled = true
+            loading = false
+            error = problem
             renderCatalog()
         }
     }
 
     private fun renderCatalog() {
-        if (!::hero.isInitialized || !::filmsList.isInitialized) return
-        val query = search.text?.toString()?.trim().orEmpty()
-        if (section == CatalogueSection.SERIES) {
-            renderSeries(query)
-            return
+        content.removeAllViews()
+        val featured = allFilms.firstOrNull()
+        if (tab == BochflixTab.HOME && featured != null) content.addView(featuredCard(featured))
+        content.addView(sectionButtons(), LinearLayout.LayoutParams(-1, dp(44)).apply {
+            topMargin = dp(12)
+            bottomMargin = dp(14)
+        })
+        if (loading) addStatus("Загрузка каталога…")
+        error?.let { problem ->
+            addStatus(problem)
+            content.addView(outlineButton("Повторить загрузку") { refreshCatalog() },
+                LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(16) })
         }
-        val filtered = allFilms.filter { it.title.contains(query, ignoreCase = true) }
-        hero.removeAllViews()
-        val showHero = query.isEmpty() && filtered.isNotEmpty()
-        recommendation.visibility = if (showHero) View.VISIBLE else View.GONE
-        if (showHero) {
-            hero.visibility = View.VISIBLE
-            filtered.firstOrNull()?.let { film ->
-                val poster = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    loadPoster(film, this)
-                }
-                hero.addView(poster, FrameLayout.LayoutParams(-1, -1))
-                hero.addView(View(this).apply {
-                    setBackgroundColor(0x85000000.toInt())
-                }, FrameLayout.LayoutParams(-1, -1))
-                val words = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.BOTTOM
-                    setPadding(dp(18), dp(15), dp(18), dp(16))
-                    addView(label("BOCHKINO ORIGINAL", 10f, BochkinoColors.white, bold = true).apply { letterSpacing = .12f })
-                    addView(label(film.title, 24f, BochkinoColors.white, bold = true).apply {
-                        setPadding(0, dp(5), 0, dp(3))
-                    })
-                    addView(label("${film.year}   ·   ${film.genre}", 12f, BochkinoColors.white))
-                    addView(primaryButton("▶  Смотреть") { openFilm(film) },
-                        LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(12) })
-                }
-                hero.addView(words, FrameLayout.LayoutParams(-1, -1))
-            }
-        } else hero.visibility = View.GONE
 
-        filmsList.removeAllViews()
-        if (filtered.isEmpty()) {
-            if (allFilms.isEmpty() && status.visibility == View.VISIBLE) return
-            val emptyMessage = "Фильмов пока нет."
-            filmsList.addView(label(if (allFilms.isEmpty()) emptyMessage else "Ничего не найдено. Попробуй другое название.",
-                14f, BochkinoColors.muted).apply { setPadding(dp(4), dp(18), dp(4), dp(24)) })
-            return
+        val query = search.text.toString().trim()
+        val entries = if (section == CatalogueSection.FILMS) {
+            CatalogSearch.filter(allFilms, query) { it.title }.map { film ->
+                CatalogEntry(film, film.title, film.year.takeIf { it > 0 }?.toString()) { openFilm(film) }
+            }
+        } else {
+            CatalogSearch.filter(groupSeries(allFilms), query) { it.title }.map(::seriesEntry)
         }
-        filtered.forEachIndexed { index, film ->
-            filmsList.addView(filmCard(film), LinearLayout.LayoutParams(-1, dp(156)).apply {
-                bottomMargin = if (index == filtered.lastIndex) 0 else dp(12)
+        if (entries.isEmpty()) {
+            if (!loading && error == null) {
+                addStatus(when {
+                    query.isNotEmpty() -> "По этому запросу ничего не найдено."
+                    section == CatalogueSection.FILMS -> "Фильмов пока нет."
+                    else -> "Сериалов пока нет."
+                })
+            }
+        } else if (tab == BochflixTab.HOME) {
+            showShelf(entries)
+        } else {
+            content.addView(label(if (query.isBlank()) section.title else "Результаты поиска", 23f, bold = true),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+            showGrid(entries)
+        }
+    }
+
+    private fun sectionButtons() = row().apply {
+        for (item in CatalogueSection.entries) {
+            val select = { showTab(BochflixTab.CATALOGUE, item) }
+            val icon = if (item == CatalogueSection.FILMS) R.drawable.ic_bochflix_catalog else R.drawable.ic_bochflix_play
+            val selected = tab == BochflixTab.CATALOGUE && item == section
+            val button = if (selected) primaryButton(item.title, icon, select) else outlineButton(item.title, icon, select)
+            button.isSelected = selected
+            addView(button, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                if (item != CatalogueSection.FILMS) marginStart = dp(8)
             })
         }
     }
 
-    private fun renderSeries(query: String) {
-        recommendation.visibility = View.GONE
-        hero.visibility = View.GONE
-        hero.removeAllViews()
-        filmsList.removeAllViews()
-        val matches = groupSeries(allFilms).filter { it.title.contains(query, ignoreCase = true) }
-        if (matches.isEmpty() && status.visibility != View.VISIBLE) {
-            filmsList.addView(label(if (query.isEmpty()) "Сериалов пока нет." else "Ничего не найдено.",
-                14f, BochkinoColors.muted))
-        }
-        for (series in matches) {
-            val episodes = series.episodes
-            val card = filmCard(episodes.first().film, series.title, "Серий: ${episodes.size}") {
-                androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle(series.title)
-                    .setItems(episodes.map { it.label }.toTypedArray()) { _, index -> openFilm(episodes[index].film) }
-                    .setNegativeButton("Закрыть", null)
-                    .show()
-            }
-            filmsList.addView(card, LinearLayout.LayoutParams(-1, dp(156)).apply { bottomMargin = dp(12) })
-        }
+    private fun addStatus(message: String) {
+        content.addView(label(message, 14f, BochflixColors.muted).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(0, dp(8), 0, dp(16))
+        })
     }
 
-    private fun filmCard(film: Film, title: String = film.title, seriesSummary: String? = null,
-                         onOpen: () -> Unit = { openFilm(film) }): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(9), dp(9), dp(10), dp(9))
-            background = roundedBackground(BochkinoColors.surface, 10)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onOpen() }
-        }
-        val poster = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = roundedBackground(BochkinoColors.surfaceRaised, 7)
+    private fun featuredCard(film: Film): View {
+        val height = (resources.configuration.screenWidthDp - 36).coerceIn(260, 440)
+        return FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(height))
+            background = panel(BochflixColors.surfaceRaised, 18)
             clipToOutline = true
-            loadPoster(film, this)
-            contentDescription = "Постер: $title"
+            addView(poster(film), FrameLayout.LayoutParams(-1, -1))
+            addView(View(this@CatalogueActivity).apply { background = artworkShade() },
+                FrameLayout.LayoutParams(-1, -1))
+            addView(column().apply {
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                addView(label(film.title, 30f, bold = true).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                addView(row().apply {
+                    film.ratingText()?.let { addView(ratingBadge(it)) }
+                    val metadata = listOfNotNull(film.year.takeIf { it > 0 }?.toString(), film.genre.takeIf { it.isNotBlank() })
+                    if (metadata.isNotEmpty()) {
+                        addView(label(metadata.joinToString("  ·  "), 13f, BochflixColors.white).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(9) })
+                    }
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                addView(primaryButton("Подробнее") { openFilm(film) },
+                    LinearLayout.LayoutParams(-2, dp(44)).apply { topMargin = dp(13) })
+            }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
-        card.addView(poster, LinearLayout.LayoutParams(dp(98), -1))
-        val info = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(13), 0, 0, 0)
-        }
-        info.addView(label(title, 16f, BochkinoColors.white, bold = true))
-        val metadata = listOfNotNull(film.year.takeIf { it > 0 }?.toString(), film.genre.takeIf { it.isNotBlank() })
-        info.addView(label(metadata.joinToString("  ·  "), 11f, BochkinoColors.muted).apply {
-            setPadding(0, dp(5), 0, dp(5))
-        })
-        info.addView(label(seriesSummary ?: "★  ${"%.1f".format(java.util.Locale.US, film.rating)}     ${film.duration}", 12f, BochkinoColors.green, bold = true))
-        info.addView(label(if (seriesSummary == null) film.description else "Выбрать серию", 11f, BochkinoColors.muted).apply {
-            maxLines = 3
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(0, dp(6), 0, 0)
-        })
-        card.addView(info, LinearLayout.LayoutParams(0, -1, 1f))
-        return card
     }
 
-    private fun loadPoster(film: Film, image: ImageView) {
-        if (film.posterUrl.startsWith("http")) image.load(film.posterUrl)
-        else film.posterResource(this).takeIf { it != 0 }?.let(image::setImageResource)
+    private fun showShelf(entries: List<CatalogEntry>) {
+        val browse = { showTab(BochflixTab.CATALOGUE, CatalogueSection.FILMS) }
+        content.addView(row().apply {
+            addView(label("Подборка фильмов", 21f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(iconButton(R.drawable.ic_bochflix_chevron, "Открыть каталог фильмов", browse),
+                LinearLayout.LayoutParams(dp(48), dp(48)))
+        })
+        content.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row().apply {
+                gravity = Gravity.TOP
+                for ((index, entry) in entries.take(12).withIndex()) {
+                    addView(posterCard(entry, 166), LinearLayout.LayoutParams(dp(111), -2).apply {
+                        if (index > 0) marginStart = dp(10)
+                    })
+                }
+            })
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun showGrid(entries: List<CatalogEntry>) {
+        val usableWidth = resources.configuration.screenWidthDp - 32
+        val columns = (usableWidth / 140).coerceIn(2, 6)
+        val posterHeight = ((usableWidth - 10 * (columns - 1)) * 1.5 / columns).toInt().coerceIn(130, 300)
+        for (group in entries.chunked(columns)) {
+            content.addView(row().apply {
+                gravity = Gravity.TOP
+                for (index in 0 until columns) {
+                    val card = group.getOrNull(index)?.let { posterCard(it, posterHeight) } ?: View(this@CatalogueActivity)
+                    addView(card, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        if (index > 0) marginStart = dp(10)
+                    })
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        }
+    }
+
+    private fun posterCard(entry: CatalogEntry, height: Int): View = column().apply {
+        foreground = pressFeedback()
+        contentDescription = listOfNotNull(entry.title, entry.subtitle).joinToString(", ")
+        isFocusable = true
+        setOnClickListener { entry.onOpen() }
+        addView(poster(entry.film).apply {
+            background = panel(BochflixColors.surfaceRaised, 12, BochflixColors.border)
+            clipToOutline = true
+        }, LinearLayout.LayoutParams(-1, dp(height)))
+        addView(label(entry.title, 14f, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+        entry.subtitle?.let {
+            addView(label(it, 12f, BochflixColors.muted).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+    }
+
+    private fun poster(film: Film) = ImageView(this).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        film.loadPoster(this)
+    }
+
+    private fun seriesEntry(series: Series) = CatalogEntry(
+        series.episodes.first().film, series.title, "Серий: ${series.episodes.size}"
+    ) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(series.title)
+            .setItems(series.episodes.map { it.label }.toTypedArray()) { _, index -> openFilm(series.episodes[index].film) }
+            .setNegativeButton("Закрыть", null)
+            .show()
     }
 
     private fun openFilm(film: Film) {
+        hideKeyboard()
         startActivity(Intent(this, FilmDetailActivity::class.java)
             .putExtra(FilmDetailActivity.EXTRA_FILM, film)
             .putExtra(FilmDetailActivity.EXTRA_SERIES, section == CatalogueSection.SERIES))
-    }
-
-    private fun secondaryButton(text: String, action: () -> Unit) = com.google.android.material.button.MaterialButton(this).apply {
-        this.text = text
-        isAllCaps = false
-        setTextColor(BochkinoColors.white)
-        backgroundTintList = android.content.res.ColorStateList.valueOf(BochkinoColors.surfaceRaised)
-        cornerRadius = dp(6)
-        setOnClickListener { action() }
-    }
-
-    private fun roundedBackground(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
     }
 
     override fun onDestroy() {
         request?.cancel()
         super.onDestroy()
     }
+
+    private data class CatalogEntry(val film: Film, val title: String, val subtitle: String?, val onOpen: () -> Unit)
 }
