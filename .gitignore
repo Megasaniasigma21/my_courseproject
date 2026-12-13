@@ -16,9 +16,8 @@
 local.properties
 /gemini-project-2/media/
 /gemini-project-2/data/
-/_docx_review/**/*.png
-/_docx_review/*.png
-/analytics_output/*.png
+/_docx_review/
+/analytics_output/
 *.db
 *.db-*
 *.db.*
