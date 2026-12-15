@@ -65,9 +65,10 @@ python3 -m venv .venv
 
 | Дата | Коммит | Изменения |
 | --- | --- | --- |
+| 15.12.2026 | Тестирование | Добавлена папка с тестами и их результатами (`TEST_RESULTS.md`) |
 | 11.12.2026 | Рекомендации и прогресс просмотра | Подключены рекомендации в тестовом backend и приложении, сохранение и восстановление позиции онлайн-просмотра; результаты проверок описаны в `TESTS.md`. |
 | 06.12.2026 | Общий backend BOCHFLIX | Сайт и Android используют один FastAPI, общие базы каталога и аккаунтов и авторизацию BOCHFLIX. Добавлены миграция эпизодов, защищённая загрузка для офлайн-просмотра, тесты совместимости и конфигурация Nginx для сайта. |
-| 30.11.2026 | [`1d4b9ac`](https://github.com/Megasaniasigma21/my_courseproject/commit/1d4b9ac886960fd13ff70c746bcae57fc4302c2d) | Описан локальный запуск FastAPI через `run_server.py` и `START_BACKEND.bat`, проверка сервера и настройка Android. Из корня репозитория убрана папка Nginx. |
+| 30.11.2026 | [`1d4b9ac`](https://github.com/Megasaniasigma21/my_courseproject/commit/1d4b9ac886960fd13ff70c746bcae57fc4302c2d) | Описан локальный запуск FastAPI через `run_server.py` и `START_BACKEND.bat`, проверка сервера и настройка Android. Из корня репозитория убрана папка Nginx за ненадобностью. |
 | 30.11.2026 | [`dc16f9d`](https://github.com/Megasaniasigma21/my_courseproject/commit/dc16f9dff5612218f3b74fcce7b9b6c69f709086) | Уточнена инструкция по настройке адреса FastAPI для Android в локальной сети. |
 | 30.11.2026 | [`568f65b`](https://github.com/Megasaniasigma21/my_courseproject/commit/568f65be9b001bb58301bd7acbd3745f51654cc4) | В README описаны Android-приложение, запуск, подключение REST API и материалы демонстрационного каталога. |
 | 30.11.2026 | [`ce691c6`](https://github.com/Megasaniasigma21/my_courseproject/commit/ce691c6fd9ae376d085e65c5f319cb3244331b3d) | Добавлены JWT-авторизация, ротация refresh-токена, шифрование cookie на Android, тесты и `PROJECT_CONTEXT.md`. |

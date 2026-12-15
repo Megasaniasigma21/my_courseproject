@@ -1,0 +1,8 @@
+// Подключает тесты из общей папки без переноса их в app/src/test.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.plugins.withId('com.android.application') {
+            project.android.sourceSets.test.java.srcDir(rootProject.file('tests/android'))
+        }
+    }
+}
